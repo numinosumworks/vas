@@ -2,6 +2,10 @@
   <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/social/banner.png" alt="Numinosum Works: software with a shadow" width="100%">
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/works/vas-disc.svg" alt="Vas mandala: a sealed flask with vessels branching out" width="160">
+</p>
+
 # Vas
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
