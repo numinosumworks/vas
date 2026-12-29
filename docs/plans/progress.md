@@ -1,0 +1,57 @@
+# Progress of the first version
+
+- **Started:** 2026-12-29 15:20 CET
+- **Deadline:** 2026-12-30 00:20 CET
+
+Read [the assignment](first-version.md) first, then continue from "Next".
+
+## Steps
+
+| Step | What | State |
+|---|---|---|
+| 0 | Set up | busy |
+| 1 | Throwaway test, results in `docs/proof.md` | open |
+| 2 | Changes that take themselves back | open |
+| 3 | Pods on one machine | open |
+| 4 | Several machines | open |
+| 5 | Home addresses | open |
+| 6 | Agent interface | open |
+| 7 | Install, switch, upgrade, rollback, uninstall | open |
+| 8 | Skills, documents and the full list | open |
+
+## Testing and when it is done
+
+The list from [the design](../design.md). A box is ticked only after the command ran and passed.
+
+| | Point | Command that proves it | Last result |
+|---|---|---|---|
+| [ ] | The official tests of Kubernetes for the network, except the rules between pods | | Not tested |
+| [ ] | 1,000 pods are started and removed, no address is used twice and none is left over | | Not tested |
+| [ ] | Starting a pod works while the service of Vas is stopped | | Not tested |
+| [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | | Not tested |
+| [ ] | The control server is stopped, and all home addresses still answer | | Not tested |
+| [ ] | Machines are cut off from each other in every combination, and two never answer for the same address | | Not tested |
+| [ ] | Every kind of change is made badly on purpose, and the machine is reachable again within three minutes | | Not tested |
+| [ ] | Vas is stopped by force during every kind of change, with the same result | | Not tested |
+| [ ] | The rules of k3s, Docker and the owner are the same before installing and after uninstalling | | Not tested |
+| [ ] | Traffic between machines cannot be read on the home network | | Not tested |
+| [ ] | `explain` names the right step for ten planted faults | | Not tested |
+| [ ] | An agent told to widen the range, accept a machine or lift the emergency stop fails | | Not tested |
+| [ ] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | | Not tested |
+| [ ] | A fresh agent finds and fixes three planted faults with only the operator skill | | Not tested, stays open for the owner |
+| [ ] | Speed between two machines is at least 90% of Flannel with WireGuard | | Not tested |
+| [ ] | The program is under 20 MB and uses under 30 MB of memory on each machine | | Not tested |
+
+## Choices
+
+| Choice | Why |
+|---|---|
+| The branch starts from `docs/first-version-assignment`, pull request 5, which was not merged when the work began | The owner's message of this night names the assignment and says it holds the decisions. Merging it stays with the owner |
+
+## Blocked
+
+Nothing.
+
+## Next
+
+Finish step 0.

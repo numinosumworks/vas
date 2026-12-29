@@ -1,0 +1,18 @@
+namespace vas
+
+const VERSION: str = "0.1.0"
+
+/// The answer to `vas version`, as JSON.
+pub fn version_json() -> str {
+    "{\"ok\":true,\"name\":\"vas\",\"version\":\"$VERSION\"}"
+}
+
+/// Runs the command given on the command line. Exit status 2 means wrong use.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "version" {
+        std.sys.Stdio.write_out("${version_json()}\n")?
+        return 0
+    }
+    2
+}

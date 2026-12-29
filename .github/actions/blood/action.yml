@@ -1,0 +1,22 @@
+name: Install Blood
+description: Installs the pinned version of Blood on Linux, checked with its checksum
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BLOOD_VERSION: 0.0.26
+      run: |
+        case $(uname -m) in
+          x86_64) arch=x86_64 sha256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+          aarch64) arch=arm64 sha256=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+        esac
+        archive="$RUNNER_TEMP/blood.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$arch.tar.gz"
+        echo "$sha256  $archive" | sha256sum -c -
+        mkdir "$RUNNER_TEMP/blood"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        uname -m
+        "$RUNNER_TEMP/blood/blood" --version
+        clang --version
