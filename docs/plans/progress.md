@@ -9,8 +9,8 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 
 | Step | What | State |
 |---|---|---|
-| 0 | Set up | busy |
-| 1 | Throwaway test, results in `docs/proof.md` | open |
+| 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
+| 1 | Throwaway test, results in `docs/proof.md` | busy |
 | 2 | Changes that take themselves back | open |
 | 3 | Pods on one machine | open |
 | 4 | Several machines | open |
@@ -54,4 +54,4 @@ Nothing.
 
 ## Next
 
-Finish step 0.
+Look at the result of the workflow `proof` on GitHub, then write `docs/proof.md`. The plan is [step 1](step-1-throwaway-test.md).
