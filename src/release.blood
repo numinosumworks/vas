@@ -1,0 +1,82 @@
+namespace vas
+
+// From Nekyia, commit 3031ece.
+
+/// The public half of the key that signs releases, as 64 hexadecimal digits. It is empty until the
+/// owner makes the real key, and then no release can be installed.
+const RELEASE_KEY: str = ""
+
+const RELEASE_HEAD: str = "vas release 1"
+/// The largest release that is read. The budget of the program is 20 MB.
+const MAX_RELEASE: u64 = 64_000_000
+
+/// A release whose signature and checksum are right.
+struct Release { version: str, processor: str, program: Vec<u8> }
+
+/// Reads a release and checks it with the public key `key`. Fails with the reason for people.
+fn read_release(file: [u8], key: str) -> Release fails { Refused } {
+    let .Some(public) = public_key(key) else { fail Refused { code: "RELEASE_INVALID", cause: "This Vas has no key to check releases with" } }
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    // The text ends at the sixth line, and what follows is not text.
+    while lines.len() < 6 {
+        let start = at
+        while at < file.len() && file[at] != '\n' && at - start < 200 { at += 1 }
+        if at >= file.len() || file[at] != '\n' { fail not_a_release() }
+        lines.push(std.text.from_utf8_slice(file[start..at]) catch { std.Malformed { .. } => fail not_a_release() })
+        at += 1
+        // `signed` ends after the fifth line.
+        if lines.len() == 5 && !is_signed(public, file[..at], file[at..]) { fail Refused { code: "RELEASE_INVALID", cause: "The signature is wrong, so this file is not from the maker of Vas, or it was changed" } }
+    }
+    if lines[0] != RELEASE_HEAD { fail not_a_release() }
+    let release = Release { version: value_in(lines[1], "version")?, processor: value_in(lines[2], "processor")?, program: std.slice.to_vec(file[at..]) }
+    if value_in(lines[3], "size")? != "${release.program.len()}" || value_in(lines[4], "sha256")? != std.enc.hex_str(std.crypto.sha256(release.program)) { fail Refused { code: "RELEASE_INVALID", cause: "The program in the file is damaged or not complete" } }
+    if version_parts(release.version).is_none() { fail not_a_release() }
+    release
+}
+
+priv fn not_a_release() -> Refused { Refused { code: "RELEASE_INVALID", cause: "The file is not a release of Vas" } }
+
+/// Whether the line that `rest` starts with holds the signature of `text`.
+priv fn is_signed(public: [u8; 32], text: [u8], rest: [u8]) -> bool {
+    let head = std.bytes.of_str("signature ")
+    if rest.len() < 99 || rest[98] != '\n' || !std.bytes.starts_with(rest, head) { return false }
+    // 64 bytes are 88 characters, of which the last two are `=`.
+    let signature = std.enc.base64_decode_vec(rest[10..98], .Standard) catch { std.Malformed { .. } => return false }
+    signature.len() == 64 && std.crypto.ed25519_verify_bytes(public, text, signature) is .Valid
+}
+
+priv fn value_in(line: str, name: str) -> str fails { Refused } {
+    if !line.starts_with("$name ") { fail not_a_release() }
+    line[name.len() + 1..].clone()
+}
+
+priv fn public_key(text: str) -> Option<[u8; 32]> {
+    let bytes = std.enc.hex_decode_vec(text) catch { std.Malformed { .. } => return .None }
+    if bytes.len() != 32 { return .None }
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    .Some(key)
+}
+
+/// The three numbers of a version, or `.None` when it has another form.
+fn version_parts(version: str) -> Option<(u64, u64, u64)> {
+    let parts = version.split(".")
+    if parts.len() != 3 { return .None }
+    let numbers: Vec<u64> = []
+    for p in parts {
+        let n = std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        if "$n" != p { return .None }
+        numbers.push(n)
+    }
+    .Some((numbers[0], numbers[1], numbers[2]))
+}
+
+/// Whether version `a` came before `b`.
+fn is_older(a: str, b: str) -> bool {
+    let .Some(x) = version_parts(a) else { return false }
+    let .Some(y) = version_parts(b) else { return false }
+    if x.0 != y.0 { return x.0 < y.0 }
+    if x.1 != y.1 { return x.1 < y.1 }
+    x.2 < y.2
+}

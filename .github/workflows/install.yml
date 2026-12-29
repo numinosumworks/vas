@@ -1,0 +1,35 @@
+name: install
+
+# A filter on a pull request looks at all of its commits, so this looks at each push.
+on:
+  push:
+    paths: [src/release.blood, src/system.blood, src/switch.blood, src/wayback.blood, install.sh, tests/install.py, tests/systems.py, tools/make-release.sh, tools/make-test-releases.sh, tools/cluster.py, tools/lab.py, .github/workflows/install.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.test }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [install, systems]
+        arch: [x86_64, arm64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - name: Make releases with a throwaway key
+        run: mkdir -p target && tools/make-test-releases.sh target
+      - run: sudo --preserve-env=GITHUB_ACTIONS python3 "tests/$TEST.py" target
+        env:
+          TEST: ${{ matrix.test }}

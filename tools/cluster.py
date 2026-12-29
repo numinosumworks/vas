@@ -10,16 +10,6 @@ import time
 from lab import PHONE, Failed, until
 
 RBAC = "rbac.authorization.k8s.io"
-UNIT = """[Unit]
-After=network-online.target
-[Service]
-ExecStart=/usr/local/bin/vas serve
-Group=vas
-Restart=always
-RestartSec=1
-[Install]
-WantedBy=multi-user.target
-"""
 
 
 def account():
@@ -50,7 +40,7 @@ def install(lab, program):
         m.run("mkdir -p /opt/cni/bin /var/lib/vas && chmod 700 /var/lib/vas && ln -s /usr/local/bin/vas /opt/cni/bin/vas")
         m.run("for p in loopback portmap; do ln -s /var/lib/rancher/k3s/data/cni/$p /opt/cni/bin/$p; done")
         m.run("groupadd --system vas")
-        m.write("/etc/systemd/system/vas.service", UNIT)
+        m.run("vas unit > /etc/systemd/system/vas.service")
     lab.start_k3s("flannel-backend: none\ndisable: [traefik, servicelb, metrics-server, local-storage]")
     server = lab.machines[0]
     server.kubectl("apply -f -", input=json.dumps(account()))

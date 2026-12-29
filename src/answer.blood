@@ -46,6 +46,10 @@ fn next_for(code: str, about: str) -> Vec<Step> {
         "PREVIEW_OUTDATED" => [read_step("run the command again without --confirm and look at the new preview")],
         "NOT_FOUND" | "BAD_INPUT" | "WRONG_USE" => [read_step("status")],
         "NOT_READY" => [read_step("doctor")],
+        "NOT_INSTALLED" => [owner_step("sudo sh install.sh")],
+        "INSTALL_FAILED" | "UPGRADE_FAILED" => [owner_step("sudo journalctl --unit=vas --lines=50")],
+        "RELEASE_INVALID" => [owner_step("download the release again from the page of Vas")],
+        "NO_VERSION_BEFORE" => [read_step("status")],
         _ => [read_step("report")],
     }
 }

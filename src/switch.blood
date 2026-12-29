@@ -1,0 +1,280 @@
+namespace vas
+
+/// Turns Flannel and ServiceLB off. Vas never changes a file of the owner, and k3s reads this one too.
+const K3S_FILE: str = "/etc/rancher/k3s/config.yaml.d/vas.yaml"
+const K3S_TEXT: str = "# Written by sudo vas on. sudo vas off removes it.\nflannel-backend: none\ndisable+:\n  - servicelb\n"
+const POD_FILE: str = "/etc/cni/net.d/10-vas.conflist"
+const POD_TEXT: str = "{\"cniVersion\":\"1.0.0\",\"name\":\"vas\",\"plugins\":[{\"type\":\"vas\"},{\"type\":\"portmap\",\"capabilities\":{\"portMappings\":true}}]}\n"
+const POD_PROGRAMS: str = "/opt/cni/bin"
+/// Where k3s keeps its own programs for pods.
+const K3S_PROGRAMS: str = "/var/lib/rancher/k3s/data/cni"
+/// The access for the other machines. Only root can read it.
+const ACCESS_FILE: str = "/var/lib/vas/access.yaml"
+const SWITCH: str = "switch"
+/// After this time an unfinished switch is undone.
+const SWITCH_SECONDS: u64 = 900
+const PODS_READY_NS: u64 = 300_000_000_000
+const KUBECTL_NS: u64 = 60_000_000_000
+
+// Both directions need this. A pod keeps its old network until its sandbox is made again. `portmap` finds
+// the rules of a pod by the name of the network that the pod had, which is $1.
+const SWITCH_HEAD: str = r#"
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/lib/rancher/k3s/data/current/bin:/var/lib/rancher/k3s/data/current/bin/aux"
+renew_pod() {
+    [ "$(k3s crictl inspectp --output go-template --template '{{.status.linux.namespaces.options.network}}' "$2")" = NODE ] && return
+    k3s crictl ps --quiet --pod "$2" | xargs -r k3s crictl stop --timeout 30 > /dev/null
+    k3s crictl stopp "$2" > /dev/null
+    k3s crictl rmp --force "$2" > /dev/null
+    printf '{"cniVersion":"1.0.0","name":"%s","type":"portmap","runtimeConfig":{"portMappings":[{"hostPort":1,"containerPort":1,"protocol":"tcp"}]}}' "$1" |
+        CNI_COMMAND=DEL CNI_CONTAINERID="$2" CNI_NETNS='' CNI_IFNAME=eth0 CNI_PATH=/var/lib/rancher/k3s/data/cni /var/lib/rancher/k3s/data/cni/portmap
+}
+renew_pods() {
+    count=0
+    for id in $(k3s crictl pods --state Ready --quiet); do
+        renew_pod "$1" "$id" &
+        count=$((count + 1))
+        [ $((count % 8)) = 0 ] && wait
+    done
+    wait
+}
+# An agent of k3s says that it has started only when pods have a network, so nobody waits for that.
+start_k3s() {
+    systemctl start --no-block "$1"
+    tries=0
+    until k3s crictl pods --quiet > /dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ $tries -gt 180 ] && exit 1
+        sleep 1
+    done
+}
+"#
+
+const SWITCH_GO: str = r#"
+systemctl stop "$unit" || exit 1
+start_k3s "$unit"
+renew_pods cbr0
+# What Flannel leaves behind. k3s makes it again when Vas goes.
+for device in flannel.1 flannel-wg cni0; do ip link del "$device" 2> /dev/null; done
+rm -rf /var/lib/cni/networks/cbr0 /var/lib/cni/flannel /run/flannel
+iptables -w -t nat -S POSTROUTING | sed -n '/-j FLANNEL-POSTRTG$/s/^-A/-D/p' | xargs -r -L1 iptables -w -t nat
+iptables -w -S FORWARD | sed -n '/-j FLANNEL-FWD$/s/^-A/-D/p' | xargs -r -L1 iptables -w
+iptables -w -t nat -F FLANNEL-POSTRTG 2> /dev/null && iptables -w -t nat -X FLANNEL-POSTRTG
+iptables -w -F FLANNEL-FWD 2> /dev/null && iptables -w -X FLANNEL-FWD
+true
+"#
+
+// Vas stops first, and the way back of a smaller change must not bring its network back.
+const SWITCH_BACK: str = r#"
+systemctl stop vas vas-takeback.timer vas-takeback.service
+systemctl stop "$unit" || exit 1
+rm -f /var/lib/vas/takeback/armed /var/lib/vas/takeback/taken-back
+rm -f /var/lib/vas/accepted.json /var/lib/vas/wanted.json /var/lib/vas/refused.json /var/lib/vas/made /var/lib/vas/table.json
+nft delete table ip vas 2> /dev/null
+for device in vas0 vas-wg; do ip link del "$device" 2> /dev/null; done
+start_k3s "$unit"
+renew_pods vas
+rm -rf /run/vas/pods /run/vas/last /run/vas/state.json /run/vas/homes.json /run/vas/checks.json
+systemctl start --no-block vas
+"#
+
+/// The name of the service of k3s here, or empty.
+fn k3s_unit() -> str needs { std.sys.Process } {
+    for name in ["k3s", "k3s-agent"] { if (try run("systemctl", ["cat", "$name.service"])).is_ok() { return name.clone() } }
+    ""
+}
+
+fn is_on() -> bool needs { std.sys.Fs } { there(ACCEPTED) && there(POD_FILE) }
+
+/// The files and folders that the switch makes, and what is in them. A link has the text `-> PLACE`.
+/// What is there already belongs to somebody else and stays.
+fn switch_files(is_server: bool) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let files: Vec<(str, str)> = [("$POD_PROGRAMS/vas", "-> $PROGRAM"), ("$POD_PROGRAMS/portmap", "-> $K3S_PROGRAMS/portmap"), ("$POD_PROGRAMS/loopback", "-> $K3S_PROGRAMS/loopback"), (POD_FILE, POD_TEXT)]
+    if is_server { files.push((K3S_FILE, K3S_TEXT)) }
+    files.filter { f => !there(f.0) }
+}
+
+/// The folders of these files that do not exist yet, the deepest first.
+fn new_folders(files: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for (path, _) in files {
+        let folder = std.path.parent(path) ?? "/"
+        while folder != "/" && !there(folder) {
+            if !found.contains(folder) { found.push(folder.clone()) }
+            folder = std.path.parent(folder) ?? "/"
+        }
+    }
+    found.sort_by { a, b => b.len().cmp(a.len()) }
+    found
+}
+
+/// The whole script that undoes the switch. It names only what the switch really made.
+fn switch_back(unit: str, files: Vec<(str, str)>, folders: Vec<str>) -> str {
+    let removes: Vec<str> = files.map { f => "rm -f ${f.0}" }
+    for f in folders { removes.push("rmdir $f 2> /dev/null") }
+    let stopped = "systemctl stop \"$$unit\" || exit 1\n"
+    "unit=$unit\n$SWITCH_HEAD${SWITCH_BACK.replace(stopped, "$stopped${std.text.join(removes, "\n")}\n")}"
+}
+
+fn make_switch_files(files: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    for (path, text) in files {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "the folder of $path cannot be made" } }
+        if text.starts_with("-> ") { let _ = run("ln", ["-s", text[3..].clone(), path.clone()])? } else { put_file(path, text)? }
+    }
+}
+
+/// The account of Vas in the cluster. It can write only in its own namespace and in the status of
+/// services, and it cannot read a Secret.
+const ACCOUNT: str = """
+apiVersion: v1
+kind: Namespace
+metadata: {name: vas-system}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vas, namespace: vas-system}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: vas, namespace: vas-system, annotations: {kubernetes.io/service-account.name: vas}}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: vas}
+rules:
+- {apiGroups: [""], resources: [nodes, pods, services], verbs: [get, list]}
+- {apiGroups: [""], resources: [services/status], verbs: [patch]}
+- {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list]}
+- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: vas}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vas}
+subjects: [{kind: ServiceAccount, name: vas, namespace: vas-system}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vas, namespace: vas-system}
+rules:
+- {apiGroups: [""], resources: [configmaps], verbs: [get, list, create, update]}
+- {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, create, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vas, namespace: vas-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vas}
+subjects: [{kind: ServiceAccount, name: vas, namespace: vas-system}]
+"""
+
+/// Runs `k3s kubectl` with the rights of k3s itself. Only the owner's commands use this.
+fn kubectl(args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+    let all: Vec<str> = ["kubectl"]
+    for a in args { all.push(a.clone()) }
+    run_for("k3s", all, KUBECTL_NS) catch { Refused { .. } => fail unreachable("k3s does not answer to kubectl ${args[0]}") }
+}
+
+@derive(std.Json)
+struct TokenSecret { data: Map<str, str> = Map.new() }
+
+fn plain_of(secret: TokenSecret, key: str) -> str {
+    let bytes = std.enc.base64_decode_vec(secret.data.lookup(key) ?? "", .Standard) ?? []
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// Makes the account and returns how to reach the cluster with it. Doing this twice changes nothing.
+fn make_account() -> Access needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let file: str = "$DATA/account.yaml"
+    write_private(file, ACCOUNT)?
+    defer std.sys.Fs.remove(file) ?? ()
+    let _ = kubectl(["apply", "--filename=$file"])?
+    for _ in 0..20 {
+        let text = kubectl(["get", "secret", "vas", "--namespace=$SPACE", "--output=json"])?
+        let secret = std.json.decode<TokenSecret>(text) ?? TokenSecret {}
+        let a = Access { server: "https://127.0.0.1:6444", ca: plain_of(secret, "ca.crt"), token: plain_of(secret, "token") }
+        if a.ca != "" && a.token != "" { return a }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail unreachable("the cluster gave no token for the account of Vas")
+}
+
+/// The access in the form that `connect --config` and `on --config` read.
+fn config_text(a: Access) -> str {
+    let ca = std.enc.base64_str(std.bytes.of_str(a.ca), .Standard)
+    "{\"apiVersion\":\"v1\",\"kind\":\"Config\",\"current-context\":\"vas\",\"contexts\":[{\"name\":\"vas\",\"context\":{\"cluster\":\"vas\",\"user\":\"vas\"}}],\"clusters\":[{\"name\":\"vas\",\"cluster\":{\"server\":${std.json.encode(a.server)},\"certificate-authority-data\":\"$ca\"}}],\"users\":[{\"name\":\"vas\",\"user\":{\"token\":${std.json.encode(a.token)}}}]}\n"
+}
+
+/// What the cluster says about this machine.
+struct Member { me: str, cluster: str, others: u64, flannel: str }
+
+/// The value of an option in the words that k3s was started with, or empty.
+fn option_in(words: Vec<str>, name: str) -> str {
+    for i in 0..words.len() {
+        if words[i].starts_with("$name=") { return words[i][name.len() + 1..].clone() }
+        if words[i] == name { return words.get_cloned(i + 1) ?? "" }
+    }
+    ""
+}
+
+/// Finds this machine in the list of nodes by its address, and how the control server was started.
+fn member_from(nodes: str, own: Vec<str>) -> Member fails { Refused } {
+    let list = std.json.decode<NodeList>(nodes) catch { std.json.Bad { .. } => fail not_ready("the list of machines cannot be read") }
+    let .Some(node) = list.items.find({ n => own.contains(home_address_of(n)) }) else { fail not_ready("this machine is no node of the cluster") }
+    let control = list.items.filter { n => n.metadata.labels.contains("node-role.kubernetes.io/control-plane") }
+    if control.len() != 1 { fail Refused { code: "BAD_INPUT", cause: "the cluster has ${control.len()} machines with a control server, and Vas works only with one" } }
+    let words = std.json.decode<Vec<str>>(control[0].metadata.annotations.get_cloned("k3s.io/node-args") ?? "") ?? []
+    let asked = option_in(words, "--cluster-cidr")
+    let cluster: str = if asked == "" { "10.42.0.0/16" } else { asked }
+    check_wanted(Wanted { range: node.spec.podCIDR.clone(), cluster: cluster.clone() })?
+    Member { me: node.metadata.name.clone(), cluster, others: list.items.len() - 1, flannel: option_in(words, "--flannel-backend") }
+}
+
+fn own_homes() -> Vec<str> needs { std.sys.Process } { own_addresses(read_home()).map { o => o.address.clone() } }
+
+@derive(std.Json, Copy)
+struct RunningSpec { hostNetwork: bool = false }
+@derive(std.Json)
+struct RunningMeta { name: str, @std.Json(rename: "namespace") space: str, deletionTimestamp: str = "" }
+@derive(std.Json)
+struct RunningPod { metadata: RunningMeta, spec: RunningSpec = RunningSpec {}, status: PodStatus = PodStatus {} }
+@derive(std.Json)
+struct RunningPods { items: Vec<RunningPod> }
+
+/// The pods in this list that run without an address from Vas.
+fn pods_without(pods: str, have: Vec<str>) -> Vec<str> fails { Refused } {
+    let list = std.json.decode<RunningPods>(pods) catch { std.json.Bad { .. } => fail not_ready("the list of pods cannot be read") }
+    let found: Vec<str> = []
+    for p in list.items {
+        if p.spec.hostNetwork || p.status.phase != "Running" || p.metadata.deletionTimestamp != "" || have.contains(p.status.podIP) { continue }
+        found.push(shorten("${p.metadata.space}/${p.metadata.name}", 200))
+    }
+    found
+}
+
+/// Why this machine does not work with Vas yet, or empty.
+fn missing_here(me: str) -> str needs { Cluster, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let .Some(_) = saved_wanted() else { return "Vas did not make its network" }
+    for l in look()?.links { if l.ifname == "cni0" || l.ifname.starts_with("flannel") { return "k3s still uses Flannel, maybe because of an option in its service" } }
+    let state = std.json.decode<State>(std.sys.Fs.read_text(STATE) ?? "") catch { std.json.Bad { .. } => return "the service of Vas does not answer" }
+    if state.faults.find({ f => f.machine == me }) is .Some(f) { return f.cause.clone() }
+    let have = holders()?.map { h => h.0.clone() }
+    let without = pods_without(read_object("/api/v1/pods?fieldSelector=spec.nodeName=$me")? ?? "", have)?
+    if without.is_empty() { "" } else { "${without.len()} pods have no address from Vas, such as ${without[0]}" }
+}
+
+// Each of these has its own connections, because k3s restarts between them.
+
+/// This machine, as the cluster knows it, with the access in `file`.
+fn member_with(file: str) -> Member needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
+    let access = read_config(file)?
+    provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+        provide { ClusterHttp(access.clone()) } { member_from(read_object(NODES)? ?? "", own_homes())? }
+    }
+}
+
+fn missing_with(access: Access, me: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
+    provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+        provide { ClusterHttp(access.clone()) } { missing_here(me)? }
+    }
+}

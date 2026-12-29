@@ -110,6 +110,10 @@ test "moving an address needs a preview, a service that has it and a machine tha
         write_private(HOMES, std.json.encode(homes))?
         assert ask(agent(), "move", std.json.encode(MoveArgs { address: ONE_HOME, to: "m3" }), "").contains("MACHINE_UNREACHABLE")
         assert !asked().contains("PUT")
+        // A lease is not enough. Some machine must answer for the address.
+        assert !is_answered(ONE_HOME)
+        std.sys.write_text("/answers", "Unicast reply from $ONE_HOME [52:54:00:77:00:13]  1.0ms\n")?
+        assert is_answered(ONE_HOME)
     } }
 }
 

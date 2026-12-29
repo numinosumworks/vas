@@ -1,0 +1,83 @@
+namespace vas
+
+/// Only root can reach this folder. A script here undoes a change that takes minutes, such as the
+/// switch from Flannel. It needs only standard programs, so it also works when Vas is broken.
+const BACKS: str = "/usr/local/lib/vas/back"
+const LONG_NS: u64 = 900_000_000_000
+
+/// One change with its way back.
+struct WayBack { name: str, script: str, seconds: u64 }
+
+fn back_unit(name: str) -> str { "vas-$name-back" }
+
+/// It also runs at boot, when the machine lost power in the middle.
+fn back_service(name: str) -> str {
+    "[Unit]\nDescription=Undoes a change of Vas that was not finished: $name\nConditionPathExists=$BACKS/$name.armed\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/bin/sh $BACKS/$name.sh\nTimeoutStartSec=900\n\n[Install]\nWantedBy=multi-user.target\n"
+}
+
+fn back_timer(name: str, seconds: u64) -> str {
+    "[Unit]\nDescription=Undoes a change of Vas when it does not finish: $name\n\n[Timer]\nOnActiveSec=$seconds\nAccuracySec=1\n"
+}
+
+fn put_file(path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "the folder of $path cannot be made" } }
+    write_private(path, text)?
+    let _ = run("chmod", ["0644", path.clone()])?
+}
+
+/// Saves the way back and starts its timer. Without it, the change must not begin.
+fn WayBack.arm(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let unit = back_unit(b.name)
+    let at = "$BACKS/${b.name}"
+    if there("$at.armed") { fail Refused { code: "NOT_READY", cause: "an earlier change is still being undone. See systemctl status $unit" } }
+    std.sys.Fs.make_dir_all(BACKS) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$BACKS cannot be made" } }
+    // The last line shows that every line before it ran.
+    write_private("$at.sh", "${b.script}\nmv -f $at.armed $at.done\n")?
+    put_file("$UNITS/$unit.service", back_service(b.name))?
+    put_file("$UNITS/$unit.timer", back_timer(b.name, b.seconds))?
+    let _ = run("systemctl", ["daemon-reload"])?
+    let _ = run("systemctl", ["enable", "$unit.service"])?
+    // A timer that has ended still counts as active, and starting it would do nothing.
+    let _ = run("systemctl", ["stop", "$unit.timer"])?
+    remove_file("$at.done")?
+    write_private("$at.armed", "")?
+    try {
+        let _ = run("systemctl", ["start", "$unit.timer"])?
+        let _ = run("systemctl", ["is-active", "$unit.timer"])?
+    } catch { Refused { code, cause } => {
+        let _ = run("systemctl", ["stop", "$unit.timer"]) ?? ""
+        remove_file("$at.armed")?
+        fail Refused { code, cause: "nothing was changed, because the way back cannot be prepared: $cause" }
+    } }
+}
+
+/// The change is good, so it stays. When the way back began in the last moment, it wins.
+fn WayBack.keep(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let unit = back_unit(b.name)
+    let _ = run("systemctl", ["stop", "$unit.timer"])?
+    let state = run("systemctl", ["show", "--property=ActiveState", "--value", "$unit.service"])?.trim().clone()
+    if state == "activating" || !there("$BACKS/${b.name}.armed") {
+        b.go()?
+        fail Refused { code: "CHANGE_TAKEN_BACK", cause: "it took too long, and was undone" }
+    }
+    remove_file("$BACKS/${b.name}.armed")?
+}
+
+/// Goes back now, and waits until that has ended.
+fn WayBack.go(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let unit = back_unit(b.name)
+    let said = try run_for("systemctl", ["start", "$unit.service"], LONG_NS)
+    if said.is_err() || !there("$BACKS/${b.name}.done") { fail Refused { code: "SYSTEM_FAILED", cause: "going back did not end. See journalctl -u $unit. It is tried again when the machine starts" } }
+    let _ = run("systemctl", ["stop", "$unit.timer"])?
+}
+
+/// Makes a change that can take minutes. When `work` fails, everything is undone.
+fn with_way_back(b: WayBack, work: || -> Result<(), Refused>) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    b.arm()?
+    if work() is .Err(why) {
+        let went = try b.go()
+        let after = if went is .Err(e) { e.cause.clone() } else { "Everything is as before" }
+        fail Refused { code: "CHANGE_TAKEN_BACK", cause: "${why.cause}. $after" }
+    }
+    b.keep()?
+}

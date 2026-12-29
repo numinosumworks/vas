@@ -14,10 +14,13 @@ fn package_of(program: str) -> str {
 }
 
 /// Runs a program with its arguments, never through a shell, and returns what it printed.
-fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } { run_for(program, args, PROGRAM_NS)? }
+
+/// The same, for a program that may take longer.
+fn run_for(program: str, args: Vec<str>, most_ns: u64) -> str needs { std.sys.Process } fails { Refused } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
-    cmd.timeout_ns = PROGRAM_NS
+    cmd.timeout_ns = most_ns
     let what = "`$program ${args.get_cloned(0) ?? ""}`"
     try { std.sys.Process.run(cmd)?.stdout } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail Refused { code: "PROGRAM_MISSING", cause: "$program is not installed. It is in the package ${package_of(program)}" },

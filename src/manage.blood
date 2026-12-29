@@ -252,20 +252,28 @@ fn plan_move(args: MoveArgs) -> Plan needs { Cluster, std.sys.Fs } fails { Refus
     Plan { effects: Effects { action: MOVE, target: a.address.clone(), lines } }
 }
 
-/// Writes the wish into the lease, and waits until the other machine holds it.
-fn do_move(args: MoveArgs) needs { Cluster, std.sys.Clock } fails { Refused } {
+/// Whether a machine answers for an address on the home network. Of its own, a machine knows it.
+fn is_answered(address: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if read_homes().addresses.any({ a => a.address == address && a.here }) { return true }
+    let .Some(own) = own_beside(read_home(), address) else { return false }
+    let mac = who_answers(own.device, address) ?? ""
+    is_mac(mac)
+}
+
+/// Writes the wish into the lease, and waits until the other machine holds it and answers.
+fn do_move(args: MoveArgs) needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
     let path = "$LEASES/${lease_of(args.address)}"
     let end = std.sys.Clock.now() + 40 * A_SECOND
     let is_asked = false
     while std.sys.Clock.now() < end {
         let .Some(text) = read_object(path)? else { fail Refused { code: "NOT_READY", cause: "no machine ever held this address" } }
         let l = std.json.decode<Lease>(text) catch { std.json.Bad { .. } => fail unreachable("the lease cannot be read") }
-        if is_asked && l.spec.holderIdentity == args.to { return }
+        if is_asked && l.spec.holderIdentity == args.to && is_answered(args.address) { return }
         // The holder writes the lease every few seconds, so this can need more than one attempt.
         if !is_asked { is_asked = write_object("PUT", path, lease_with(l.metadata.name, l.metadata.resourceVersion, l.spec.holderIdentity, l.spec.leaseDurationSeconds, args.to))? }
         std.sys.Clock.sleep(std.time.millis(if is_asked { 500 } else { 50 }))
     }
-    fail Refused { code: "NOT_READY", cause: "${args.to} did not take the address within 40 seconds. See addresses for who holds it" }
+    fail Refused { code: "NOT_READY", cause: "${args.to} did not take the address, or does not answer for it, within 40 seconds. See addresses for who holds it" }
 }
 
 fn plan_repair() -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {

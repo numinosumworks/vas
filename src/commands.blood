@@ -104,7 +104,7 @@ fn usage_of(name: str) -> Option<str> {
     }
 }
 
-const COMMANDS: str = "This command does not exist. There are status, addresses, explain, doctor, report, move and pause, and for the owner range, accept, resume, limit and connect"
+const COMMANDS: str = "This command does not exist. There are status, addresses, explain, doctor, report, move and pause, and for the owner range, accept, resume, limit, connect, install, on, off, upgrade, rollback and uninstall"
 
 /// Runs a command and returns the exit status and what to print. `doctor` and `explain` end with 1
 /// when they found something that does not work.
@@ -214,6 +214,7 @@ fn change_text(a: ChangeAnswer) -> str {
         lines.push("Nothing to change")
     }
     for warning in a.warnings { lines.push("Warning: $warning") }
+    if a.changed && !a.next.is_empty() { lines.push("Next: ${next_text(a.next)}") }
     if a.confirm != "" { lines.push("To confirm: ${if a.next[0].needs == "owner" { "" } else { "vas " }}${a.next[0].action}") }
     std.text.join(lines, "\n")
 }
