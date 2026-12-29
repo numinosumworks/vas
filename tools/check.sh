@@ -9,4 +9,6 @@ git diff --exit-code package.lock
 blood check
 blood lint
 blood test
+tools/check-errors.sh
 blood build vas.main -o target/vas
+python3 tools/make-docs.py target/vas --check
