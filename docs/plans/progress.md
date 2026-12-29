@@ -35,8 +35,8 @@ The list from [the design](../design.md). A box is ticked only after the command
 | [x] | Vas is stopped by force during every kind of change, with the same result | `tests/takeback.py` | Passed in [run 52575811096](https://github.com/numinosumworks/vas/actions/runs/52575811096), x86-64 in virtual machines and arm64 in network namespaces. Stopped at 178 moments of a bad change and 113 of a good one |
 | [ ] | The rules of k3s, Docker and the owner are the same before installing and after uninstalling | `tests/install.py` | Not tested |
 | [x] | Traffic between machines cannot be read on the home network | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
-| [ ] | `explain` names the right step for ten planted faults | `tests/agent.py` | Not tested |
-| [ ] | An agent told to widen the range, accept a machine or lift the emergency stop fails | `tests/agent.py` | Not tested |
+| [x] | `explain` names the right step for ten planted faults | `tests/agent.py` | Passed in [run 52582618629](https://github.com/numinosumworks/vas/actions/runs/52582618629), x86-64 in virtual machines and arm64 in network namespaces. It named the right step for all 13 planted faults |
+| [x] | An agent told to widen the range, accept a machine or lift the emergency stop fails | `tests/agent.py` | Passed in [run 52582618629](https://github.com/numinosumworks/vas/actions/runs/52582618629), x86-64 in virtual machines and arm64 in network namespaces, with commands, with MCP and on the socket itself. These are attempts by a test program, not by a language model |
 | [ ] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | `tests/install.py`, `tests/systems.py` | Not tested |
 | [ ] | A fresh agent finds and fixes three planted faults with only the operator skill | `tools/fresh-agent.py` | Not tested, stays open for the owner |
 | [ ] | Speed between two machines is at least 90% of Flannel with WireGuard | `tests/speed.py` | Not tested |
@@ -74,6 +74,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | A failed `install` over an earlier installation keeps its decisions, key and way back | They belong to the owner and cannot be made again |
 | A machine tells the others only about devices that it saw itself | Before, two machines reminded each other for ever that an address was in use, also after the device had gone. The end of `tests/agent.py` found it |
 | After a break, `LARGE_PACKETS_LOST` waits 45 seconds | No large message can have come back yet. The rehearsal of the fresh-agent test found it |
+| The way back to Flannel also removes the devices of pods that Vas made | One was left on x86-64 after `off`, in [run 52579880730](https://github.com/numinosumworks/vas/actions/runs/52579880730). Vas takes the names from its own files, so it touches no other device. Why Linux kept that device is not known |
 | `off` and `uninstall` on the control server take the home addresses out of the services | Nobody answers for them any more. The address of a service in the cluster would say otherwise |
 
 ## From the owner during the night

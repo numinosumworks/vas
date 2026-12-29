@@ -73,6 +73,8 @@ nft delete table ip vas 2> /dev/null
 for device in vas0 vas-wg; do ip link del "$device" 2> /dev/null; done
 start_k3s "$unit"
 renew_pods vas
+# Flannel does not know the devices that Vas made, and one can outlive its pod.
+sed -n 's/.*"device":"\(vas[0-9a-f]*\)".*/\1/p' /run/vas/pods/* 2> /dev/null | while read -r device; do ip link del "$device" 2> /dev/null; done
 rm -rf /run/vas/pods /run/vas/last /run/vas/state.json /run/vas/homes.json /run/vas/checks.json
 systemctl start --no-block vas
 "#

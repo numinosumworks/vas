@@ -47,6 +47,8 @@ test "the switch leaves files of others, and its way back removes only what it m
         // Vas is gone before k3s starts with its own network.
         assert script.find("rm -f $K3S_FILE")? < script.find("start_k3s \"$$unit\"\nrenew_pods vas")?
         assert !switch_files(false).any { f => f.0 == K3S_FILE }
+        // The device of a pod can outlive the pod. Only devices that Vas made go, and before their files.
+        assert script.find("renew_pods vas\n")? < script.find("/run/vas/pods/* 2> /dev/null | while read -r device")? && script.find("while read -r device")? < script.find("rm -rf /run/vas/pods")?
     }
 }
 

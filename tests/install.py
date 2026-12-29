@@ -123,8 +123,8 @@ def test(lab):
 
     def works():
         """Pods of both machines answer from both machines, and names work."""
-        web_pods = {n: p["status"]["podIP"] for n, p in pods().items() if n.startswith("web-")}
-        return len(web_pods) == 2 and all("app-on-" in m.run(f"curl -s -m 3 http://{ip}:8080/", check=False) for m in lab.machines for ip in web_pods.values()) \
+        web_pods = {n: p["status"].get("podIP") for n, p in pods().items() if n.startswith("web-")}
+        return len(web_pods) == 2 and all(web_pods.values()) and all("app-on-" in m.run(f"curl -s -m 3 http://{ip}:8080/", check=False) for m in lab.machines for ip in web_pods.values()) \
             and all("app-on-" in a.kubectl(f"exec {n} -- wget -qO- -T 5 http://web1.default.svc.cluster.local:{PORT}/", check=False) for n in web_pods)
 
     def opens():
