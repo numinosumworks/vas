@@ -10,7 +10,7 @@ fn range_said(first: str, last: str) -> str needs { std.sys.Fs, std.sys.Process,
 
 test "the owner sets a range, and it counts only with what the preview showed" {
     provide { std.sys.MemFs(), std.tasks.PoolTasks } { provide { FakeLinux([]) } {
-        std.sys.Fs.make_dir_all("/var/lib/vas")?
+        for folder in ["/var/lib/vas", "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
         let r = HomeRange { first: "192.168.77.240", last: "192.168.77.250" }
         let wrong = try {
             set_range(r, "192.168.77.240-192.168.77.250-9")?
@@ -19,12 +19,15 @@ test "the owner sets a range, and it counts only with what the preview showed" {
         assert wrong == "BAD_INPUT" && read_shared() == Decision {}
         assert range_said("192.168.77.240", "192.168.77.250") == "done"
         assert read_shared() == Decision { epoch: 1, first: "192.168.77.240", last: "192.168.77.250" }
+        // A new range keeps the other decisions.
+        decide("192.168.77.240", "192.168.77.250", false, 3)?
+        assert range_said("192.168.77.240", "192.168.77.245") == "done" && read_shared().limit == 3
     } }
 }
 
 test "a range with an address that something needs is refused" {
     provide { std.sys.MemFs(), std.tasks.PoolTasks } { provide { FakeLinux([]) } {
-        std.sys.Fs.make_dir_all("/var/lib/vas")?
+        for folder in ["/var/lib/vas", "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
         write_private(WANTED, std.json.encode(two_others()))?
         // The router, this machine, another machine, the network itself, the address for all, another
         // network, two networks, turned around, too many, and no address at all.
@@ -37,7 +40,7 @@ test "a range with an address that something needs is refused" {
 
 test "a range with an address of another device is refused" {
     provide { std.sys.MemFs(), std.tasks.PoolTasks } { provide { FakeLinux([]) } {
-        std.sys.Fs.make_dir_all("/var/lib/vas")?
+        for folder in ["/var/lib/vas", "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
         std.sys.write_text("/answers", "Unicast reply from 192.168.77.240 [52:54:00:AB:CD:EF]  0.9ms\n")?
         assert range_said("192.168.77.240", "192.168.77.241") == "ADDRESS_IN_USE" && read_shared() == Decision {}
     } }

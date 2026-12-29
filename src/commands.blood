@@ -112,7 +112,7 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
     let .Some(usage) = usage_of(name) else { return (2, failure("UNKNOWN_COMMAND", COMMANDS, [read_step("status")])) }
     try {
         let options = tool_options(args)?
-        if name == "connect" { return connect_command(options, args)? }
+        if name == "connect" { return connect_command(options)? }
         let (code, answer) = ask_tool(options.socket, command_call(name, options.rest)?)
         if code != 0 { return (code, answer) }
         if name == "report" { return save_report(".", answer, options.json) }
@@ -139,11 +139,11 @@ fn words_of(args: [str]) -> str {
     text
 }
 
-fn connect_command(options: ToolOptions, args: [str]) -> (u8, str) needs { std.sys.Fs } fails { WrongUse } {
+fn connect_command(options: ToolOptions) -> (u8, str) needs { std.sys.Fs } fails { WrongUse } {
     let w = read_words(options.rest, ["--config"], [])?
     let .Some(file) = w.values.lookup("--config") else { fail WrongUse {} }
     if !w.plain.is_empty() { fail WrongUse {} }
-    if !is_administrator() { return (2, needs_owner("connect${words_of(args)}")) }
+    if !is_administrator() { return (2, needs_owner("connect${words_of(options.rest)}")) }
     try {
         save_access(read_config(file)?)?
         (0, std.json.encode(ChangeAnswer { ok: true, changed: true, effects: .Some(Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on"] }) }))

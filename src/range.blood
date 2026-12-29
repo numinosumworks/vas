@@ -40,5 +40,5 @@ fn look_at_range(r: HomeRange) -> NewRange needs { std.sys.Fs, std.sys.Process, 
 fn set_range(r: HomeRange, confirm: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
     if look_at_range(r)?.confirm != confirm { refuse("this is not what the preview showed. Look at it again")? }
     let now = read_shared()
-    write_private(SHARED, std.json.encode(Decision { epoch: now.epoch + 1, first: r.first.clone(), last: r.last.clone(), paused: now.paused }))?
+    decide(r.first, r.last, now.paused, now.limit)?
 }
