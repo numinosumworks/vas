@@ -1,0 +1,112 @@
+namespace vas
+
+/// How Vas reaches the cluster. The token is never shown or logged.
+/// From Nekyia, src/follow.blood, commit 3031ece.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields)
+struct Access {
+    server: str,
+    /// The certificate of the authority of the cluster.
+    ca: str,
+    token: str,
+}
+
+const ACCESS: str = "/var/lib/vas/cluster.json"
+const MOST_CONFIG: u64 = 262_144
+
+fn bad_config(cause: str) -> Refused { Refused { code: "BAD_INPUT", cause: "the file with the access to the cluster is refused: $cause" } }
+
+/// The fields of a part of the file. A field that is not in `known` is refused, because it could
+/// change how the cluster is reached.
+fn fields(doc: yaml.Doc, id: yaml.NodeId, known: Vec<str>, part: str) -> Map<str, yaml.NodeId> fails { Refused } {
+    let found: Map<str, yaml.NodeId> = Map.new()
+    for k in known { if doc.get(id, k) is .Some(at) { found.insert(k.clone(), at) } }
+    if doc.kind(id) != .Map { fail bad_config("$part has a wrong form") }
+    if doc.pair_count(id) != found.len() {
+        for k in ["exec", "auth-provider", "username", "password", "client-certificate", "client-certificate-data", "client-key", "client-key-data", "tokenFile", "insecure-skip-tls-verify", "proxy-url", "certificate-authority"] {
+            if doc.get(id, k).is_some() { fail bad_config("$part has `$k`. Vas accepts only a token, and a cluster with its certificate authority in the file") }
+        }
+        fail bad_config("$part has a field that Vas does not know")
+    }
+    found
+}
+
+fn text_at(doc: yaml.Doc, from: Map<str, yaml.NodeId>, key: str) -> str fails { Refused } {
+    let .Some(id) = from.lookup(key) else { fail bad_config("`$key` is missing") }
+    let .Some(text) = doc.as_str(id) else { fail bad_config("`$key` has a wrong form") }
+    text
+}
+
+/// The only member of the list `key`, as its name and what is under `inner`.
+fn only_one(doc: yaml.Doc, top: Map<str, yaml.NodeId>, key: str, inner: str) -> (str, yaml.NodeId) fails { Refused } {
+    let .Some(list) = top.lookup(key) else { fail bad_config("`$key` is missing") }
+    if doc.kind(list) != .Seq || doc.child_count(list) != 1 { fail bad_config("`$key` must have exactly one member") }
+    let .Some(member) = doc.at(list, 0) else { fail bad_config("`$key` is empty") }
+    let found = fields(doc, member, ["name", inner.clone()], "a member of `$key`")?
+    let .Some(id) = found.lookup(inner) else { fail bad_config("`$inner` is missing") }
+    (text_at(doc, found, "name")?, id)
+}
+
+/// Whether `text` is `https://` with only a name or an address, and maybe a port.
+fn is_plain_server(text: str) -> bool {
+    if !text.starts_with("https://") || text.len() > 300 { return false }
+    let parts = text[8..].clone().split(":")
+    if parts.len() > 2 || !is_machine_name(parts[0]) { return false }
+    if parts.len() == 1 { return true }
+    let port = std.num.parse_u64(parts[1]) ?? 0
+    port > 0 && port < 65536 && parts[1] == "$port"
+}
+
+fn is_token(text: str) -> bool {
+    if text.is_empty() || text.len() > 16384 { return false }
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) > '~' { return false } }
+    true
+}
+
+/// Reads the form that `kubectl` uses, but accepts only a token. Vas never runs a program or opens
+/// another file because this file says so.
+fn access_from_config(text: str) -> Access fails { Refused } {
+    let doc = yaml.parse(text) catch { yaml.Error { .. } => fail bad_config("it is not one YAML document") }
+    let .Some(root) = doc.root_id() else { fail bad_config("it is empty") }
+    let top = fields(doc, root, ["apiVersion", "kind", "preferences", "current-context", "contexts", "clusters", "users"], "the file")?
+    let (context, chosen) = only_one(doc, top, "contexts", "context")?
+    let (cluster, place) = only_one(doc, top, "clusters", "cluster")?
+    let (user, login) = only_one(doc, top, "users", "user")?
+    let names = fields(doc, chosen, ["cluster", "user", "namespace"], "the context")?
+    if text_at(doc, top, "current-context")? != context || text_at(doc, names, "cluster")? != cluster || text_at(doc, names, "user")? != user {
+        fail bad_config("its context, cluster and user do not belong together")
+    }
+    let reach = fields(doc, place, ["server", "certificate-authority-data"], "the cluster")?
+    let server = text_at(doc, reach, "server")?
+    if !is_plain_server(server) { fail bad_config("`server` must be https:// with a name or an IPv4 address, and maybe a port") }
+    let coded = text_at(doc, reach, "certificate-authority-data")?
+    let bytes = std.enc.base64_decode_vec(coded, .Standard) catch { std.Malformed { .. } => fail bad_config("`certificate-authority-data` is not base64") }
+    let ca = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail bad_config("`certificate-authority-data` is not a certificate") }
+    if !ca.starts_with("-----BEGIN CERTIFICATE-----") || ca.len() > 65536 { fail bad_config("`certificate-authority-data` is not a certificate") }
+    let token = text_at(doc, fields(doc, login, ["token"], "the user")?, "token")?
+    if !is_token(token) { fail bad_config("`token` is not a token") }
+    Access { server, ca, token }
+}
+
+/// Whether the mode of a file lets its group or others in.
+fn is_open_to_others(mode: u16) -> bool { mode & 0o077 != 0 }
+
+/// Reads the file that the owner gave to `connect --config`.
+fn read_config(path: str) -> Access needs { std.sys.Fs } fails { Refused } {
+    let text = try {
+        if is_open_to_others(std.sys.Fs.lstat(path)?.mode) { fail bad_config("others can read it. Run `chmod 600` on it first") }
+        std.sys.Fs.read_regular_bounded_nofollow(path, MOST_CONFIG)?.to_str()?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail bad_config("it cannot be read, or it is not a normal file"),
+        Refused { code, cause } => fail Refused { code, cause },
+    }
+    access_from_config(text)?
+}
+
+fn save_access(a: Access) needs { std.sys.Fs } fails { Refused } { write_private(ACCESS, std.json.encode(a))? }
+
+/// How to reach the cluster, or `.None` when nothing usable was saved.
+fn read_access() -> Option<Access> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(ACCESS) ?? ""
+    try { .Some(std.json.decode<Access>(text)?) } catch { std.json.Bad { .. } => .None }
+}

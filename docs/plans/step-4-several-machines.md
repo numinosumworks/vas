@@ -9,10 +9,10 @@
 - **`sudo vas connect --config FILE`** takes this access from a file in the form that `kubectl` uses. It accepts only a token:
   - A file that names a program to run, a password, a client certificate or a path to another file is refused. Vas never runs a program because a file says so.
   - A server without `https`, a missing certificate authority and `insecure-skip-tls-verify` are refused.
-  - The file must belong to root, and nobody else may read it.
+  - Nobody but its user may read the file, and a link to another file is refused. Blood does not say who owns a file, so Vas cannot check that.
   - The token never appears in an answer, a log or a report.
-- **The rights of the account:** read machines, services and their endpoints, write the marks of Vas on its own machine, and use the leases in the namespace of Vas. It cannot read a Secret.
-- **The public key** of a machine is an annotation on its own node. The private key stays in `/var/lib/vas/key`.
+- **The rights of the account:** read machines, services and their endpoints. It can write only in the namespace of Vas, and it cannot read a Secret.
+- **The public key** of a machine is in a ConfigMap with the name of that machine, in the namespace `vas-system`. A mark on the machine itself would need the right to change every machine of the cluster. The private key stays in `/var/lib/vas/key`.
 - **Accepted keys** are stored on each machine and not in the cluster. A key that differs from the accepted one is never used, and `status` shows `MACHINE_NOT_ACCEPTED`. The old key of that machine stays in use until the owner decides.
 - **Everything from the cluster is untrusted (S5).** `check_wanted` from step 2 looks at each name, address, range and key. One wrong machine is left out and named, and the others keep working.
 - **One machine at a time:** a lease in the cluster says which machine may change its network now. Repairs of what Vas already had do not wait for it, because the cluster may be gone.

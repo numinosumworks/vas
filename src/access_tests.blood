@@ -1,0 +1,85 @@
+namespace vas
+
+const CA_TEXT: str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+const CA_CODED: str = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUIKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+
+/// A file in the form of `kubectl`, with these lines for its cluster and its user.
+fn config_with(cluster: str, user: str) -> str {
+    "apiVersion: v1\nkind: Config\ncurrent-context: home\ncontexts:\n- name: home\n  context:\n    cluster: home\n    user: vas\nclusters:\n- name: home\n  cluster:\n$cluster\nusers:\n- name: vas\n  user:\n$user\n"
+}
+
+fn good_cluster() -> str { "    server: https://192.168.77.11:6443\n    certificate-authority-data: $CA_CODED" }
+
+/// What Vas says about a file. It must never hold the token.
+fn said_about(text: str) -> str {
+    try {
+        let a = access_from_config(text)?
+        "${a.server} ${a.token} ${a.ca == CA_TEXT}"
+    } catch { Refused { code, cause } => "$code $cause" }
+}
+
+test "a file with only a token is used" {
+    assert said_about(config_with(good_cluster(), "    token: abc.def-1_2")) == "https://192.168.77.11:6443 abc.def-1_2 true"
+}
+
+test "a file that asks for anything but a token is refused, and the token is not repeated" {
+    let secret = "    token: SECRET\n"
+    for extra in [
+        "    exec: {command: /tmp/evil}", "    auth-provider: {name: oidc}", "    username: admin\n    password: x", "    client-certificate-data: eA==",
+        "    client-certificate: /root/a", "    client-key-data: eA==", "    tokenFile: /root/token", "    as: system:admin", "    new-thing: 1",
+    ] {
+        let said = said_about(config_with(good_cluster(), "$secret$extra"))
+        assert said.starts_with("BAD_INPUT ") && !said.contains("SECRET") && !said.contains("evil")
+    }
+    assert said_about(config_with(good_cluster(), "    exec: {command: /tmp/evil}")).contains("exec")
+}
+
+test "a cluster that cannot be checked is refused" {
+    let ca = good_cluster().lines()[1].clone()
+    let token = "    token: SECRET"
+    for cluster in [
+        "    server: http://192.168.77.11:6443\n$ca", "    server: https://a:6443", "    server: https://user@evil:6443\n$ca", "    server: https://a:6443/path\n$ca",
+        "    server: https://a:70000\n$ca", "    server: \"https://a:6443\\r\\nX: 1\"\n$ca", "${good_cluster()}\n    insecure-skip-tls-verify: true", "${good_cluster()}\n    proxy-url: http://evil",
+        "${good_cluster()}\n    tls-server-name: evil", "    server: https://a:6443\n    certificate-authority: /root/ca", "    server: https://a:6443\n    certificate-authority-data: \"%%\"",
+        "    server: https://a:6443\n    certificate-authority-data: eA==",
+    ] {
+        let said = said_about(config_with(cluster, token))
+        assert said.starts_with("BAD_INPUT ") && !said.contains("SECRET")
+    }
+}
+
+test "a token that cannot be a token is refused" {
+    for token in ["\"\"", "\"a b\"", "\"a\\nb\"", "\"a\\r\\nX: 1\"", "[a]", "{a: b}", "\"é\""] {
+        assert said_about(config_with(good_cluster(), "    token: $token")).starts_with("BAD_INPUT ")
+    }
+}
+
+test "a file with a wrong form, two of something or names that do not fit is refused" {
+    let good = config_with(good_cluster(), "    token: SECRET")
+    for text in [
+        "", "a", "[]", "{", "token: SECRET", good.replace("current-context: home", "current-context: other"), good.replace("    user: vas", "    user: other"),
+        good.replace("    cluster: home", "    cluster: other"), "${good}- name: second\n  user: {token: b}\n", "$good---\na: 1\n",
+        good.replace("    token: SECRET", "    token: SECRET\n    token: b"), good.replace("    token: SECRET", "    <<: {token: SECRET}"),
+    ] {
+        let said = said_about(text)
+        assert said.starts_with("BAD_INPUT ") && !said.contains("SECRET")
+    }
+}
+
+test "the access is saved, read again and only for its user" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all(DATA)?
+        std.sys.Fs.make_dir_all("/root")?
+        assert read_access().is_none()
+        std.sys.write_text("/root/config", config_with(good_cluster(), "    token: abc"))?
+        save_access(read_config("/root/config")?)?
+        assert (read_access() ?? Access { server: "", ca: "", token: "" }).token == "abc"
+        let missing = try { read_config("/root/none")?.server } catch { Refused { code, .. } => code }
+        assert missing == "BAD_INPUT"
+    }
+}
+
+test "a file that others can read is refused" {
+    assert !is_open_to_others(0o100600) && !is_open_to_others(0o100400)
+    assert is_open_to_others(0o100640) && is_open_to_others(0o100604) && is_open_to_others(0o100620)
+}
