@@ -47,6 +47,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | Choice | Why |
 |---|---|
 | The branch starts from `docs/first-version-assignment`, pull request 5, which was not merged when the work began | The owner's message of this night names the assignment and says it holds the decisions. Merging it stays with the owner |
+| Slow workflows start on `push` with a path filter, not on `pull_request` | A path filter on a pull request compares the whole branch, so every push would start every slow test |
 
 ## Blocked
 

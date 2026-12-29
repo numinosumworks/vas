@@ -1,8 +1,9 @@
 name: proof
 
+# A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
-  pull_request:
-    paths: [proof/**, .github/workflows/proof.yml]
+  push:
+    paths: [proof/**, tools/lab.py, tools/lab.Dockerfile, .github/workflows/proof.yml]
 
 permissions:
   contents: read

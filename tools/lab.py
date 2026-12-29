@@ -264,7 +264,9 @@ class Lab:
             lines = [f"node-ip: {m.address}", "token: lab"]
             lines += [server_config] if m is server else [f"server: https://{server.address}:6443", agent_config]
             m.write("/etc/rancher/k3s/config.yaml", "\n".join(lines) + "\n", "0600")
-            m.run(f"INSTALL_K3S_SKIP_DOWNLOAD=true sh /root/install-k3s.sh {'server' if m is server else 'agent'} 2>&1", timeout=300)
+            role, unit = ("server", "k3s") if m is server else ("agent", "k3s-agent")
+            # An agent says that it has started only when pods have a network, and that comes later.
+            m.run(f"INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true sh /root/install-k3s.sh {role} 2>&1 && systemctl start --no-block {unit}", timeout=300)
         install(server)
         until("the control server answers", lambda: "ok" in server.kubectl("get --raw /readyz"), 180, 2)
         self.each(install, self.machines[1:])
@@ -286,7 +288,7 @@ class Lab:
     def look(self):
         """Prints what helps to understand a failed test."""
         for m in self.machines:
-            for command in ["ip addr", "ip route", "nft list tables", "wg show", "systemctl --failed --no-pager", "journalctl --no-pager -n 60 -u vas", "journalctl --no-pager -n 40 -u 'k3s*'"]:
+            for command in ["ip addr", "ip route", "nft list tables", "wg show", "systemctl --failed --no-pager", "journalctl --no-pager -n 60 -u vas", "journalctl --no-pager -u 'k3s*' | grep -v 'network not ready' | tail -40"]:
                 try:
                     print(f"--- {m.name}: {command}\n{m.run(command, check=False, timeout=20)}", flush=True)
                 except Exception as e:
