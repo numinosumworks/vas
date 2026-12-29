@@ -28,7 +28,7 @@ def measure(lab, name):
         """The start of a command that runs in the network of the pod on this machine."""
         pid = m.run("k3s crictl inspect -o go-template --template '{{.info.pid}}' $(k3s crictl ps -q --name '^c$' | head -1)").strip()
         return f"nsenter -t {pid} -n"
-    b.run(f"systemd-run --quiet --unit=speed {inside(b)} iperf3 -s")
+    b.run(f"systemd-run --quiet --collect --unit=speed {inside(b)} iperf3 -s")
     until("iperf3 listens", lambda: "5201" in b.run(f"{inside(b)} ss -Hltn"), 20)
     found = []
     for _ in range(4):

@@ -64,6 +64,8 @@ pub struct Way {
     device: str,
     /// Ports to try. The first one that answers counts.
     ports: Vec<u16> = [22, 53, 80, 443, 6443, 10250],
+    /// Asks the Vas at this address whether it reaches SSH on this machine.
+    from_there: bool = false,
 }
 
 /// Finds out who answers on the home network.
@@ -231,7 +233,7 @@ fn asked_again(ways: Vec<Way>, before: Vec<str>) -> Vec<Way> {
     for w in ways {
         let ports: Vec<u16> = []
         for p in w.ports { if before.contains("${w.name}, port $p") { ports.push(p) } }
-        if before.contains(w.name) || !ports.is_empty() { again.push(Way { name: w.name.clone(), address: w.address.clone(), device: w.device.clone(), ports }) }
+        if before.contains(w.name) || !ports.is_empty() { again.push(Way { name: w.name.clone(), address: w.address.clone(), device: w.device.clone(), ports, from_there: w.from_there }) }
     }
     again
 }

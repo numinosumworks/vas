@@ -35,7 +35,9 @@ Vas is the network of a small Kubernetes cluster. It gives every pod an address,
 - **Exit status:** 0 is good, 1 means that `doctor` found faults, and 2 means that the command was refused.
 - **Over MCP** the same seven tools come from the program `vas mcp`.
 
-**When a command is refused with `PORT_IN_USE`,** another program has UDP port 51830 or 983. The cause names it. Vas takes the port by itself as soon as it is free.
+**SSH on another port than 22:** Vas checks after each change that the owner can still get in, but only on port 22. Tell the owner this when SSH uses another port.
+
+**When a command is refused with `PORT_IN_USE`,** another program has UDP port 51830, 983 or 984. The cause names it. Vas takes the port by itself as soon as it is free.
 
 ## Finding out why something does not work
 

@@ -205,3 +205,12 @@ test "a reload of systemd cannot delay the way back" {
     let unit = wait_unit("vas-x-back", 900)
     assert unit.contains("sleep 900 && systemctl start --no-block vas-x-back.service") && unit.contains("OnFailure=vas-x-back.service") && !unit.contains("[Timer]")
 }
+
+test "another machine is asked for the way in, and tries only the home address of the one that asks" {
+    let w = two_others()
+    let asked = ways_of(all_there()?, w).filter { x => x.from_there }
+    assert asked.len() == 2 && asked.all({ x => x.device == TUNNEL && x.ports.is_empty() })
+    assert asker(w, asked[0].address) == w.others[0].address
+    assert asker(w, "10.42.0.99") == "" && asker(w, w.others[0].address) == ""
+    assert table_text(w).contains("iifname != \"vas-wg\" udp dport { 983, 984 } drop")
+}

@@ -64,6 +64,7 @@ fn ways_of(p: Present, w: Wanted) -> Vec<Way> {
     }
     for o in w.others {
         if own_beside(p, o.address) is .Some(own) {
+            if p.has_device(TUNNEL, "wireguard") && parse_range(o.range) is .Some(range) { ways.push(Way { name: "SSH here, seen from ${o.name}", address: range.at(1), device: TUNNEL, ports: [], from_there: true }) }
             if !inside.contains(own.address) { inside.push(own.address.clone()) }
             ways.push(Way { name: o.name.clone(), address: o.address.clone(), device: own.device.clone() })
         }
@@ -85,7 +86,7 @@ fn pod_ways() -> Vec<Way> needs { std.sys.Fs } {
 }
 
 /// Asks on the real home network, for all ways at the same time: one that gives no answer takes some seconds.
-pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net, std.tasks.Tasks } {
+pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     fn answering(ways: Vec<Way>) -> Vec<str> {
         let found: Vec<str> = []
         let answers = std.tasks.par_map(ways, { w => answers_of(w) })
@@ -94,8 +95,9 @@ pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net, std.tasks.Tasks 
     }
 }
 
-fn answers_of(w: Way) -> Vec<str> needs { std.sys.Process, std.sys.Net } {
+fn answers_of(w: Way) -> Vec<str> needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
     let found: Vec<str> = []
+    if w.from_there { return if (try asks_there(w.address)) is .Ok(yes) && yes { [w.name.clone()] } else { [] } }
     if w.device == "" { return if answers_connection(w.address, 22) { [w.name.clone()] } else { [] } }
     // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
     // A tunnel has no such answers, so there only a connection counts.
@@ -108,4 +110,47 @@ fn answers_of(w: Way) -> Vec<str> needs { std.sys.Process, std.sys.Net } {
         }
     }
     found
+}
+
+/// A connection from this machine to itself does not show that somebody else can get in. So the Vas on
+/// another machine tries it. The question has no content: the other side knows from the tunnel who asks,
+/// and tries only the home address that it knows for that machine.
+const WAY_IN_PORT: u16 = 984
+const YES: str = "yes"
+
+fn asks_there(address: str) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr.from_bits(parse_address(address) ?? 0)
+    let socket = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr.from_bits(0), port: 0 })?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    let _ = std.sys.Net.send_to(socket, .V4 { ip, port: WAY_IN_PORT }, std.bytes.of_str("?"))?
+    // The other side waits one second for SSH.
+    let end = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(20))
+        let bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(socket, mut bytes, 16) catch { std.sys.IoError { .. } => continue }
+        if info.addr == (.V4 { ip, port: WAY_IN_PORT }) { return (bytes.to_str() ?? "") == YES }
+    }
+    false
+}
+
+/// The home address of the machine that has `from` in the tunnel, or nothing.
+fn asker(w: Wanted, from: str) -> str {
+    for o in w.others { if parse_range(o.range) is .Some(r) && r.at(1) == from { return o.address.clone() } }
+    ""
+}
+
+/// Tries SSH on other machines when they ask for it.
+fn answer_ways_in() needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr.from_bits(0), port: WAY_IN_PORT })?
+    defer std.sys.Net.close_quiet(move socket)
+    while true {
+        let bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(socket, mut bytes, 16)?
+        let .V4 { ip, port } = info.addr else { continue }
+        let home = asker(saved_wanted() ?? Wanted { range: "", cluster: "" }, ip.text())
+        if home == "" { continue }
+        let _ = std.sys.Net.send_to(socket, .V4 { ip, port }, std.bytes.of_str(if answers_connection(home, 22) { YES } else { "no" })) ?? 0
+    }
 }

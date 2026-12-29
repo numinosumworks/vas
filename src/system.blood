@@ -170,7 +170,7 @@ fn port_words(port: str, user: str) -> str { "UDP port $port is used by ${if use
 
 /// Refuses when another program has a port that Vas needs. The service of Vas may have its own already.
 fn check_ports() needs { std.sys.Process } fails { Refused } {
-    for port in [TUNNEL_PORT.clone(), "$PEER_PORT"] {
+    for port in [TUNNEL_PORT.clone(), "$PEER_PORT", "$WAY_IN_PORT"] {
         let user = port_user(port)
         if user != "" && user != "vas" { fail Refused { code: "PORT_IN_USE", cause: "${port_words(port, user)}, and Vas needs it. Nothing was changed. sudo ss -lunp 'sport = :$port' shows it" } }
     }

@@ -247,6 +247,20 @@ def test(lab):
     good(m)
     say("PASS when the waiting program is killed, the way back runs at once")
 
+    # A change that keeps everything alive for this machine itself, but nobody gets in with SSH any more.
+    quiet.run("systemd-run --collect --unit=vas-asked --setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/local/bin/vas serve")
+    until("the fifth machine answers questions", lambda: ":984 " in quiet.run("ss -H -l -u -n"), 30, 1)
+    m.run(spoil)
+    block = "nft add table inet lab; nft add chain inet lab in '{ type filter hook input priority 0; }'; nft add rule inet lab in iifname != lo ct state new tcp dport 22 drop"
+    plan(m, cut=last, how=block)
+    said = apply(m)
+    if "CHANGE_TAKEN_BACK" not in said or "SSH here, seen from" not in said or "the router" in said:
+        raise Failed(f"nobody could get in with SSH any more, and Vas did not notice: {said}")
+    m.run("nft delete table inet lab")
+    quiet.run("systemctl stop vas-asked")
+    good(m)
+    say("PASS a change after which only SSH from outside fails is noticed with the help of another machine, and taken back")
+
     # With threads, one failure must not hide the others.
     failures = []
 

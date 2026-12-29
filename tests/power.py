@@ -24,6 +24,7 @@ def test(lab):
     address = given(server, ["web1"])["web1"]
     watch = Watch(lab, [address])
     until("the phone opens the app", lambda: opens(lab, address), 90)
+    until("the watcher saw who holds it", lambda: watch.holder(address)[0], 30)
     took, opened = [], []
     for n in range(1, TIMES + 1):
         name = watch.holder(address)[0]

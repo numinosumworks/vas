@@ -27,7 +27,7 @@ The owner approved an agreement between the works (rule L8), and it may say more
 - [x] Read machines from the cluster and make the wanted state
 - [x] Accept a machine, and refuse a new key of a known machine
 - [x] The service, with the lease for changes
-- [ ] The other machines look at the way in for SSH during a change
+- [x] The other machines look at the way in for SSH during a change, over UDP port 984 through the tunnel
 - [x] `tests/machines.py` on GitHub, with three machines
 
 ## End check

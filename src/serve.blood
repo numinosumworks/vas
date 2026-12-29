@@ -179,7 +179,7 @@ fn serve() needs { Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Process, std.s
     std.sys.Fs.make_dir_all("/run/vas") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "/run/vas cannot be made" } }
     log_event(LogEvent { event: "start", about: VERSION })
     // A change of the network can take minutes, and home addresses must be renewed every few seconds.
-    let _ = all { serve_task(true), serve_task(false), serve_tools() }
+    let _ = all { serve_task(true), serve_task(false), serve_tools(), serve_ways_in() }
 }
 
 /// Answers commands and agents. Without the socket the network still works, so this tries again.
@@ -190,6 +190,18 @@ fn serve_tools() needs { Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std
             defer std.sys.Net.close_quiet(move socket)
             accept_tools(socket, CALL_MS)
         } catch { NoSocket { path } => log_event(LogEvent { event: "no socket", about: path, code: "CANNOT_LISTEN" }) }
+        std.sys.Clock.sleep(std.time.millis(ROUND_MS))
+    }
+}
+
+/// Without it, changes on other machines are checked in every other way, so this only tries again.
+fn serve_ways_in() needs { Log, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let is_logged = false
+    while true {
+        answer_ways_in() catch { std.sys.IoError { .. } => {
+            if !is_logged { log_event(LogEvent { event: "fault", about: "UDP port $WAY_IN_PORT", code: "PORT_IN_USE" }) }
+            is_logged = true
+        } }
         std.sys.Clock.sleep(std.time.millis(ROUND_MS))
     }
 }

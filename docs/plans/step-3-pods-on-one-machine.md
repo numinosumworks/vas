@@ -23,7 +23,7 @@ From [the throwaway test](../proof.md): k3s reads `/etc/cni/net.d` and `/opt/cni
 - [x] Choose an address: none twice, none left over, a full range gives `NO_ADDRESS_LEFT`
 - [x] Refuse input in a wrong form
 - [x] `ADD`, `DEL`, `CHECK`, `GC`, `STATUS`, `VERSION`, with programs that are not real
-- [ ] Put a missing bridge back with all its pods
+- [x] Put a missing bridge back with all its pods
 - [x] `tests/pods.py` on GitHub: 1,000 pods with k3s, and many calls at the same time
 
 ## End check
