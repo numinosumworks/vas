@@ -119,12 +119,16 @@ def check(lab):
         except Failed:
             return False
     paused = [m.name for m in lab.machines if vas(m, "status").get("paused")]
-    faults = {m.name: vas(m, "doctor") for m in lab.machines}
+    faults = {}
+
+    def healthy():
+        faults.update({m.name: vas(m, "doctor") for m in lab.machines})
+        return all(f.get("healthy") for f in faults.values())
     results = [(f"{name} opens at home, at an address in the range", name in homes and FIRST <= homes[name] <= LAST and soon(lambda n=name: opens(lab, homes[n])), homes) for name in ("music", "photos")]
     results += [("a pod on m1 reaches a pod on m2", soon(lambda: answers(a)), ""),
                 ("range, limit and accepted machines are as the owner left them", decisions(lab.machines) == json.loads(SAVED.read_text()), decisions(lab.machines)),
                 ("the emergency stop is off", not paused, paused),
-                ("doctor finds nothing", all(f.get("healthy") for f in faults.values()), faults)]
+                ("doctor finds nothing", soon(healthy), faults)]
     for what, passed, more in results:
         print(("ok    " if passed else "WRONG ") + what + ("" if passed else f": {more}"), flush=True)
     return all(passed for _, passed, _ in results)

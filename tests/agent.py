@@ -100,6 +100,8 @@ def test(lab):
         raise Failed("a user who holds files stops the owner")
     a.run("systemctl stop 'hold-*'", check=False)
     say("PASS a user who tries to hold every lock stops no new pod and no decision of the owner")
+    # The machines tell each other the new limit.
+    until("every machine knows the last decision", lambda: len({m.run("cat /var/lib/vas/shared.json") for m in lab.machines}) == 1, 30, 1)
     before = decisions()
 
     # Everything that only the owner can do.

@@ -69,9 +69,10 @@ const LOOK: u64 = 2_000_000_000
 /// How long an address that another device has is not used.
 const BUSY: u64 = 120_000_000_000
 
-/// An address that another device answers for.
+/// An address that another device answers for, and for how long this still counts. A machine tells only
+/// what it saw itself. Otherwise two machines would remind each other for ever.
 @derive(std.Json)
-struct Busy { address: str, mac: str }
+struct Busy { address: str, mac: str, left: u64 = 0 }
 
 /// What one machine tells another: a question, an answer, or only what is new.
 @derive(std.Json)
@@ -112,8 +113,8 @@ struct Homes {
     services: Vec<Service> = [],
     slices: SliceList = SliceList { items: [] },
     leases: Map<str, Held> = Map.new(),
-    /// Addresses of other devices, until when, and the name of the device.
-    busy: Map<str, (u64, str)> = Map.new(),
+    /// Addresses of other devices, until when, the name of the device, and whether this machine saw it.
+    busy: Map<str, (u64, str, bool)> = Map.new(),
     /// How often an address must still be announced quickly, and when the next time is.
     announce: Map<str, (u64, u64)> = Map.new(),
     /// Until when Linux has each address on the bridge.
@@ -171,11 +172,16 @@ fn Homes.hear(mut h: Homes, from: str, text: str, now: u64) -> str needs { std.s
     h.learn(t.shared)
     let range = h.shared.range()
     let known = h.heard.get_cloned(from) ?? Heard { at: now, large: 0, since: now }
+    // After a break, a large message needs some time to come back.
+    if now >= known.at + SILENT_SECONDS * A_SECOND { known.since = now }
     known.at = now
     known.spoke = true
     if t.is_answer { if t.large != "" { known.large = now } } else { known.checks = plain_checks(t.checks) }
     h.heard.insert(from.clone(), known)
-    for b in t.busy { if range.allows(b.address) && is_mac(b.mac) { h.busy.insert(b.address.clone(), (now + BUSY, b.mac.clone())) } }
+    for b in t.busy {
+        let until = now + std.num.min(b.left, BUSY)
+        if range.allows(b.address) && is_mac(b.mac) && until > h.busy_at(b.address).0 { h.busy.insert(b.address.clone(), (until, b.mac.clone(), false)) }
+    }
     for a in t.yes { if range.allows(a) { h.keeper.receive(from, a, t.sent, now) } }
     let yes: Vec<str> = []
     for a in t.keep { if range.allows(a) && h.keeper.promise(from, a, .Keep, h.server, now) { yes.push(a.clone()) } }
@@ -325,15 +331,17 @@ fn Homes.give(mut h: Homes, w: Wanted, device: str) needs { Cluster, std.sys.Fs,
     give_lease("vas-addresses", h.keeper.me)?
 }
 
+fn Homes.busy_at(h: Homes, address: str) -> (u64, str, bool) { h.busy.get_cloned(address) ?? (0, "", false) }
+
 fn Homes.busy_now(h: Homes) -> Vec<str> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let found: Vec<str> = []
-    for a in h.busy.keys_view() { if (h.busy.get_cloned(a) ?? (0, "")).0 > now { found.push(a.clone()) } }
+    for a in h.busy.keys_view() { if h.busy_at(a).0 > now { found.push(a.clone()) } }
     found
 }
 
 fn Homes.is_busy(mut h: Homes, w: Wanted, address: str, mac: str) needs { std.sys.Process, std.sys.Clock } {
-    if is_mac(mac) && !is_machine_mac(w, mac) { h.busy.insert(address.clone(), (std.sys.Clock.now() + BUSY, mac.clone())) }
+    if is_mac(mac) && !is_machine_mac(w, mac) { h.busy.insert(address.clone(), (std.sys.Clock.now() + BUSY, mac.clone(), true)) }
 }
 
 /// One round: works out the next step for every address, and does it. Returns what other machines must hear.
@@ -451,7 +459,11 @@ fn Homes.round(mut h: Homes, w: Wanted, accepted: Accepted) -> Vec<Letter> needs
     if is_large { h.asked_large = now }
     let checks = std.json.decode<Vec<Check>>(std.sys.Fs.read_text(CHECKS) ?? "[]") ?? []
     let busy: Vec<Busy> = []
-    for a in h.busy_now() { busy.push(Busy { mac: (h.busy.get_cloned(a) ?? (0, "")).1.clone(), address: a.clone() }) }
+    let sent = std.sys.Clock.now()
+    for a in h.busy_now() {
+        let (until, mac, is_own) = h.busy_at(a)
+        if is_own { busy.push(Busy { mac, address: a.clone(), left: until - std.num.min(sent, until) }) }
+    }
     let text = std.json.encode(Talk { shared: h.shared.clone(), sent: std.sys.Clock.now(), keep, take, busy, checks: plain_checks(checks), large: if is_large { std.text.repeat("x", LARGE) } else { "" } })
     let letters: Vec<Letter> = []
     for o in w.others { if parse_range(o.range) is .Some(r) { letters.push(Letter { to: r.at(1), text: text.clone() }) } }
@@ -515,7 +527,7 @@ fn Homes.save_state(h: Homes, peers: Vec<Peer>) needs { std.sys.Fs, std.sys.Cloc
         s.addresses.push(Home1 { address, service: one.title(), holder, here })
     }
     for f in h.faults { s.faults.push(f.clone()) }
-    for a in h.busy_now() { s.faults.push(Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the device ${(h.busy.get_cloned(a) ?? (0, "")).1} already has the address $a, so Vas does not use it" }) }
+    for a in h.busy_now() { s.faults.push(Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the device ${h.busy_at(a).1} already has the address $a, so Vas does not use it" }) }
     write_private(HOMES, std.json.encode(s)) ?? ()
 }
 

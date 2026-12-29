@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
-from cluster import accept, config, install, range_of, token_of, turn_on, waiting  # noqa: E402
+from cluster import accept, config, install, range_of, state, token_of, turn_on, waiting  # noqa: E402
 from lab import Failed, main, say, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
@@ -101,6 +101,13 @@ def test(lab):
     for what, spoil in [("the route to another machine", f"ip route del {range_of(a)}"), ("the route to the own pods", f"ip route del {range_of(b)}"), ("the bridge", "ip link del vas0"), ("the firewall table", "nft delete table ip vas"), ("the tunnel", "ip link del vas-wg")]:
         before = time.monotonic()
         b.run(spoil)
+        if what == "the tunnel":
+            # The routes are gone for the fourth time in an hour, which Vas repairs only three times.
+            until("Vas stops repairing", lambda: "REPAIR_STOPPED" in json.dumps(state(b).get("faults")), 60, 1)
+            seen = json.loads(b.run("vas doctor --repair --json"))
+            if not json.loads(b.run(f"vas doctor --repair --confirm {seen['confirm']} --json"))["changed"]:
+                raise Failed("doctor --repair does not repair")
+            say("PASS Vas stops after three repairs of the same part in an hour, and doctor --repair lets it go on")
         until(f"{what} is there again", lambda: not all_ways(address), 90, 2)
         say(f"PASS {what} was removed, and every way works again after {time.monotonic() - before:.0f} s")
 

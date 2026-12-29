@@ -201,3 +201,38 @@ test "a message that is wrong changes nothing and gets no answer" {
         assert h.hear("m3", std.json.encode(Talk { shared: Decision {}, sent: 7, take: [ONE_HOME] }), now) == ""
     }
 }
+
+test "machines do not keep each other from an address that another device had long ago" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), HomeCluster() } {
+        write_services([])?
+        let h = start_homes("192.168.77.240")?
+        let other = Homes { keeper: keeper("m2", std.sys.Clock.now()), shared: read_shared() }
+        h.busy.insert(ONE_HOME.clone(), (std.sys.Clock.now() + BUSY, "52:54:00:ab:cd:ef", true))
+        let accepted = owner_took([("m2", SHARED_2)])
+        for n in 0..150 {
+            let _ = other.hear("m1", h.round(two_others(), accepted)[0].text, std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.millis(1000))
+            let _ = h.hear("m2", other.round(two_others(), accepted)[0].text, std.sys.Clock.now())
+            if n == 60 { assert h.busy_now().len() == 1 && other.busy_now().len() == 1 }
+        }
+        assert h.busy_now().is_empty() && other.busy_now().is_empty()
+    } }
+}
+
+test "a machine that answers again has time to answer a large message" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        let h = start_homes("192.168.77.240")?
+        let now = std.sys.Clock.now()
+        let small = std.json.encode(Talk { shared: Decision {} })
+        let is_large = false
+        let _ = h.hear("m2", small, now)
+        // Nothing for two minutes, and then small messages again.
+        for n in 0..60 {
+            let at = now + (120 + n) * A_SECOND
+            let _ = h.hear("m2", small, at)
+            is_large = h.peers(two_others(), at)[0].large
+            if n == 30 { assert is_large }
+        }
+        assert !is_large
+    }
+}
