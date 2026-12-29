@@ -190,7 +190,8 @@ class Lab:
         self.home()
         here = pathlib.Path(__file__).parent
         if self.kind == "vm":
-            sh("apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils socat", timeout=600)
+            # A server for packages can be silent for minutes, and that says nothing about Vas.
+            until("QEMU is installed", lambda: sh("timeout 120 apt-get update -q && DEBIAN_FRONTEND=noninteractive timeout 400 apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils socat && echo done"), 1200, 5)
             sh("modprobe vhost_vsock && modprobe vhost_net")
             self.image = fetch(DEBIAN, self.work / "debian.qcow2", DEBIAN_SHA512, "sha512")
             sh(f"ssh-keygen -q -t ed25519 -N '' -f {self.work}/key")
