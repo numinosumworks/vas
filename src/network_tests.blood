@@ -107,3 +107,10 @@ test "the tunnel uses UDP 51830 on every machine" {
     assert text.contains("ListenPort = 51830\n")
     assert text.contains("Endpoint = 192.168.77.12:51830\n") && text.contains("Endpoint = 192.168.77.13:51830\n")
 }
+
+test "a bridge that was made again gets its pods back" {
+    let lost = ",{\"ifname\":\"vas0123456789a\",\"flags\":[\"UP\"],\"linkinfo\":{\"info_kind\":\"veth\"}},{\"ifname\":\"veth1\",\"linkinfo\":{\"info_kind\":\"veth\"}},{\"ifname\":\"vas0123456789b\",\"linkinfo\":{\"info_kind\":\"dummy\"}}"
+    let said = lines_of(bridge_commands(seen(lost, "", "", "", "")?, two_others()))
+    assert said[3] == "ip link set vas0123456789a master vas0 up" && said[4] == "ip link set vas0123456789a type bridge_slave hairpin on"
+    assert said.len() == 5
+}

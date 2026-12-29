@@ -1,0 +1,133 @@
+namespace vas
+
+const NETNS: str = "/var/run/netns/cni-0b1c2d3e-1111-2222-3333-444455556666"
+
+fn a_call(command: str, id: str) -> Call {
+    Call { command: command.clone(), id: id.clone(), netns: NETNS, device: "eth0", text: "{\"cniVersion\":\"1.0.0\",\"name\":\"vas\",\"type\":\"vas\"}" }
+}
+
+fn answer(c: Call) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    for folder in [DATA, "/run/vas"] { std.sys.Fs.make_dir_all(folder) ?? () }
+    if !there(WANTED) { std.sys.write_text(WANTED, std.json.encode(two_others())) ?? () }
+    try { pod_call(c)? } catch { PodFault { code, msg } => "$code $msg" }
+}
+
+fn used() -> Vec<str> needs { std.sys.Fs } {
+    let names = (std.sys.Fs.list(PODS) ?? []).map { e => e.name.clone() }
+    names.sort()
+    names
+}
+
+test "a pod gets an address, a device and a way out" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        let said = answer(a_call("ADD", "aaaa"))
+        assert said.contains("\"address\":\"10.42.0.2/24\"") && said.contains("\"gateway\":\"10.42.0.1\"") && said.contains("\"cniVersion\":\"1.0.0\"")
+        let device = device_of("aaaa", "eth0")
+        assert device.len() == 14 && device.starts_with("vas")
+        assert place_of("ip link add $device mtu 1420 type veth peer name eth0 mtu 1420 netns cni-0b1c2d3e-1111-2222-3333-444455556666") != 9999
+        assert place_of("ip link set $device master vas0 up") != 9999
+        assert used() == ["10.42.0.2"]
+    }
+}
+
+test "no address is given twice, and a freed one rests as long as possible" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        assert answer(a_call("ADD", "aaaa")).contains("10.42.0.2/24")
+        assert answer(a_call("ADD", "bbbb")).contains("10.42.0.3/24")
+        assert answer(a_call("DEL", "aaaa")) == ""
+        assert used() == ["10.42.0.3"]
+        assert answer(a_call("ADD", "cccc")).contains("10.42.0.4/24")
+    }
+}
+
+test "a full range says so, and begins again after the last address" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(DATA) ?? ()
+        let w = two_others()
+        w.range = "10.42.0.0/29"
+        std.sys.write_text(WANTED, std.json.encode(w)) ?? ()
+        for id in ["a1", "a2", "a3", "a4", "a5"] { assert answer(a_call("ADD", id)).contains("\"ips\"") }
+        assert used() == ["10.42.0.2", "10.42.0.3", "10.42.0.4", "10.42.0.5", "10.42.0.6"]
+        assert answer(a_call("ADD", "a6")).contains("NO_ADDRESS_LEFT")
+        assert answer(a_call("DEL", "a2")) == ""
+        assert answer(a_call("ADD", "a6")).contains("10.42.0.3/29")
+    }
+}
+
+test "a pod that could not be connected leaves nothing behind" {
+    for broken in ["master vas0", "route add default", "addr add"] {
+        provide { std.sys.MemFs(), FakeLinux([broken.clone()]), std.sys.Clock.Test } {
+            assert answer(a_call("ADD", "aaaa")).starts_with("11 ")
+            assert used().is_empty()
+            assert place_of("ip link del ${device_of("aaaa", "eth0")}") != 9999
+        }
+    }
+}
+
+test "removing works again and again, also without a namespace" {
+    provide { std.sys.MemFs(), FakeLinux(["ip link del"]), std.sys.Clock.Test } {
+        let c = a_call("DEL", "aaaa")
+        c.netns = ""
+        assert answer(c) == "" && answer(c) == ""
+    }
+}
+
+test "a pod that is added twice is refused and keeps its first address" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        assert answer(a_call("ADD", "aaaa")).contains("10.42.0.2/24")
+        assert !answer(a_call("ADD", "aaaa")).contains("\"ips\"")
+        assert used() == ["10.42.0.2"]
+    }
+}
+
+test "input in a wrong form starts no program" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        for id in ["", "-a", "a b", "a/b", "../x", "a\nb"] { assert answer(a_call("ADD", id)).starts_with("4 ") }
+        for netns in ["", "relative", "/var/run/netns/", "/var/run/netns/-x", "/var/run/netns/..", "/var/run/netns/a b", "/proc/1/ns/net;x"] {
+            let c = a_call("ADD", "aaaa")
+            c.netns = netns.clone()
+            assert answer(c).starts_with("4 ")
+        }
+        for device in ["", "-x", "a b", "a/b", "abcdefghijklmnop", ".", "..", "a:b"] {
+            let c = a_call("ADD", "aaaa")
+            c.device = device.clone()
+            assert answer(c).starts_with("4 ")
+        }
+        let c = a_call("ADD", "aaaa")
+        c.text = "{"
+        assert answer(c).starts_with("6 ")
+        c.text = "{\"cniVersion\":\"9.0.0\",\"name\":\"vas\"}"
+        assert answer(c).starts_with("1 ")
+        assert answer(a_call("DANCE", "aaaa")).starts_with("4 ")
+        assert calls().is_empty() && used().is_empty()
+    }
+}
+
+test "Kubernetes hears which versions are understood" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        assert answer(a_call("VERSION", "")).contains("\"supportedVersions\":[\"0.3.1\",\"0.4.0\",\"1.0.0\",\"1.1.0\"]")
+    }
+}
+
+test "collecting what is left over keeps the pods that Kubernetes names" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        for id in ["aaaa", "bbbb"] { assert answer(a_call("ADD", id)).contains("\"ips\"") }
+        let c = a_call("GC", "")
+        c.text = "{\"cniVersion\":\"1.1.0\",\"name\":\"vas\",\"cni.dev/valid-attachments\":[{\"containerID\":\"bbbb\",\"ifname\":\"eth0\"}]}"
+        assert answer(c) == ""
+        assert used() == ["10.42.0.3"]
+        // A list that is not there must never free everything.
+        c.text = "{\"cniVersion\":\"1.1.0\",\"name\":\"vas\"}"
+        assert answer(c).starts_with("7 ") && used() == ["10.42.0.3"]
+    }
+}
+
+test "an address whose device is gone is freed, but not while its pod is starting" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        assert answer(a_call("ADD", "aaaa")).contains("\"ips\"")
+        assert free_left_over([])?.is_empty() && used().len() == 1
+        std.sys.Clock.Test.advance(std.time.millis(61_000))
+        assert free_left_over([device_of("aaaa", "eth0")])?.is_empty()
+        assert free_left_over([])? == ["10.42.0.2"] && used().is_empty()
+    }
+}

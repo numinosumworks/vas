@@ -13,8 +13,23 @@ struct Applied { v: u64, ok: bool, changed: Vec<str> }
 @derive(std.Json)
 struct Failure { v: u64, ok: bool, code: str, cause: str }
 
+@derive(std.Json)
+struct PodFailure { cniVersion: str, code: u64, msg: str }
+
+/// Kubernetes calls the same program for each pod, and says what it wants in variables.
+fn answer_kubernetes(command: str) -> (str, u8) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let text = std.sys.Stdio.read_all_bytes(1_000_000)?.to_str() ?? ""
+    let call = Call { command: command.clone(), id: std.sys.Env.var("CNI_CONTAINERID") ?? "", netns: std.sys.Env.var("CNI_NETNS") ?? "", device: std.sys.Env.var("CNI_IFNAME") ?? "", text }
+    try { (pod_call(call)?, 0u8) } catch { PodFault { code, msg } => (std.json.encode(PodFailure { cniVersion: "1.0.0", code, msg }), 1u8) }
+}
+
 /// Runs the command given on the command line. Exit status 2 means wrong use.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { std.sys.IoError } {
+    if std.sys.Env.var("CNI_COMMAND") is .Some(command) {
+        let (answer, status) = answer_kubernetes(command)?
+        std.sys.Stdio.write_out(answer)?
+        return status
+    }
     let args = std.os.args()
     if args.len() == 1 && args[0] == "version" {
         std.sys.Stdio.write_out("${version_json()}\n")?

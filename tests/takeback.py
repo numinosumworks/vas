@@ -2,7 +2,8 @@
 
 Use on a machine of GitHub: sudo python3 tests/takeback.py target/vas
 
-Four machines work at the same time, one for each kind of change. On each, programs with the names
+Four machines work at the same time, one for each kind of change. A fifth one is their neighbour and
+stays as it is, so they do not disturb each other. On each of the four, programs with the names
 `ip`, `nft`, `wg`, `systemctl` and `arping` come first in the path of Vas. They count the calls and
 pass them on. At a chosen call they stop Vas, or cut the machine off. The way back does not use them.
 """
@@ -90,13 +91,18 @@ def test(lab):
     def wanted(m, others):
         m.write("/var/lib/vas/wanted.json", json.dumps({"v": 1, "range": f"10.42.{m.number}.0/24", "cluster": "10.42.0.0/16", "others": others}), "0600")
 
+    def waiting(m):
+        states = m.run("systemctl show --property=ActiveState --value vas-takeback.timer vas-takeback.service", check=False).split()
+        return any(s in ("active", "activating") for s in states)
+
     def outcome(m, name, before, start):
         """The machine must answer, and look as before the change or as after a good one."""
         took = until(f"{m.name} answers after: {name}", lambda: answers(m), LIMIT, 0.5)
         total = time.monotonic() - start
         if total > LIMIT:
             raise Failed(f"{name}: it took {total:.0f} s")
-        until(f"{name}: the way back has ended", lambda: "armed" not in m.run(f"ls {BACK}"), LIMIT, 1)
+        # When Vas died before it started the timer, nothing was changed yet, and Vas clears up later.
+        until(f"{name}: the way back has ended", lambda: "armed" not in m.run(f"ls {BACK}") or not waiting(m), LIMIT, 1)
         if before is not None and picture(m) != before:
             raise Failed(f"{name}: the network is not as before\n--- before\n{before}\n--- now\n{picture(m)}")
         results.append((name, total, took))
@@ -140,7 +146,17 @@ def test(lab):
             outcome(m, f"{kind}, stopped before or after `{stopped}`", before, start)
             good(m)
 
-        # 3. The machine loses power in the middle of the bad change.
+        # 3. A good change, and Vas is stopped by force around the end of the timer.
+        for moment in [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer"), dict(before="*--property=ActiveState*")]:
+            m.run(spoil)
+            plan(m, **moment)
+            start = time.monotonic()
+            apply(m)
+            stopped = m.run("cat /lab/stopped").strip()
+            outcome(m, f"{kind}, good change, stopped before or after `{stopped}`", None, start)
+            good(m)
+
+        # 4. The machine loses power in the middle of the bad change.
         m.run(spoil)
         plan(m, cut=last, how=how, after=last)
         apply(m)
@@ -155,13 +171,17 @@ def test(lab):
         say(f"PASS {kind}: {len(moments)} moments")
 
     keys = lab.each(prepare)
-    for m in lab.machines:
-        wanted(m, [{"name": o.name, "address": o.address, "range": f"10.42.{o.number}.0/24", "key": k} for o, k in zip(lab.machines, keys) if o is not m])
+    *tested, quiet = lab.machines
+
+    def entry(o):
+        return {"name": o.name, "address": o.address, "range": f"10.42.{o.number}.0/24", "key": keys[o.number - 1]}
+    for m in tested:
+        wanted(m, [entry(quiet)])
+    wanted(quiet, [entry(m) for m in tested])
     lab.each(good)
-    for m in lab.machines:
-        for o in lab.machines:
-            m.run(f"ping -c 1 -W 5 -I 10.42.{m.number}.1 10.42.{o.number}.1")
-    say("PASS every machine reaches the bridge of every other one through the tunnel")
+    for m in tested:
+        m.run(f"ping -c 1 -W 5 -I 10.42.{m.number}.1 10.42.{quiet.number}.1")
+    say("PASS four machines reach the bridge of the fifth through the tunnel")
 
     # A rule of somebody else, added while the change waits for the timer, must stay.
     m = lab.machines[0]
@@ -184,7 +204,7 @@ def test(lab):
             one_kind(*pair)
         except Exception as e:
             failures.append(f"{pair[1]}: {e}")
-    lab.each(work, list(zip(lab.machines, KINDS)))
+    lab.each(work, list(zip(tested, KINDS)))
     for name, total, _ in sorted(results, key=lambda r: -r[1])[:12]:
         print(f"{total:6.1f} s  {name}")
     if failures:
@@ -192,4 +212,4 @@ def test(lab):
     say(f"PASS {len(results)} bad or interrupted changes. The machine always answered again, after {max(r[1] for r in results):.0f} s at most")
 
 
-main(test, count=4, memory=1024)
+main(test, count=5, memory=1024)

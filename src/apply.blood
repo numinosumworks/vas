@@ -58,6 +58,8 @@ fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clo
         make_change(Change { kind: "routes", commands }, now, ways_of(now, w))?
         changed.push("routes")
     }
+    let devices = look()?.links.map { l => l.ifname.clone() }
+    let _ = free_left_over(devices)?
     changed
 }
 

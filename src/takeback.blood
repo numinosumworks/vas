@@ -23,7 +23,7 @@ Before=vas.service k3s.service k3s-agent.service
 [Service]
 Type=oneshot
 ExecStart=-nft -f /var/lib/vas/takeback/nft
-ExecStart=-ip -force -batch /var/lib/vas/takeback/ip
+ExecStart=-ip -4 -force -batch /var/lib/vas/takeback/ip
 ExecStart=-wg syncconf vas-wg /var/lib/vas/takeback/wg
 ExecStart=mv -f /var/lib/vas/takeback/armed /var/lib/vas/takeback/taken-back
 
@@ -46,7 +46,7 @@ pub struct Change { kind: str, commands: Vec<Vec<str>> }
 @derive(std.Json)
 struct Armed { id: str, kind: str, time: i64 }
 
-/// A change that was taken back. `cut` says that something no longer answered.
+/// A change that was taken back. `cut` says that this machine itself was cut off.
 @derive(std.Json)
 struct Earlier { id: str, kind: str, time: i64, cut: bool }
 
@@ -167,7 +167,9 @@ fn make_change(c: Change, now: Present, ways: Vec<Way>) needs { std.sys.Fs, std.
     let missing = if failed == "" { missing_after(before, ways) } else { [] }
     if failed != "" || !missing.is_empty() {
         let why = if failed != "" { failed } else { "no answer any more from ${std.text.join(missing, ", ")}" }
-        let went = try { take_back(c.id(), c.kind, failed == "")?
+        // Another machine can also go away by itself during a change. That does not forbid the change.
+        let cut = missing.any { name => name.starts_with(ROUTER) || name.starts_with("SSH on ") }
+        let went = try { take_back(c.id(), c.kind, cut)?
             "It was taken back"
         } catch { Refused { .. } => "The timer takes it back within two minutes" }
         fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the change to the ${c.kind} did not work: $why. $went" }

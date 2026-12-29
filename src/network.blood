@@ -80,7 +80,14 @@ fn device_commands(p: Present, name: str, kind: str, address: str) -> Vec<Vec<st
 
 fn bridge_commands(p: Present, w: Wanted) -> Vec<Vec<str>> {
     let .Some(range) = parse_range(w.range) else { return [] }
-    device_commands(p, BRIDGE, "bridge", "${bridge_address(w)}/${range.bits}")
+    let commands = device_commands(p, BRIDGE, "bridge", "${bridge_address(w)}/${range.bits}")
+    // The devices of pods lose their bridge when somebody removes it.
+    for l in p.links {
+        if l.linkinfo.info_kind != "veth" || l.master == BRIDGE || !l.ifname.starts_with("vas") || !is_plain(l.ifname, 15) { continue }
+        commands.push(["ip", "link", "set", l.ifname.clone(), "master", BRIDGE, "up"])
+        commands.push(["ip", "link", "set", l.ifname.clone(), "type", "bridge_slave", "hairpin", "on"])
+    }
+    commands
 }
 
 fn tunnel_commands(p: Present, w: Wanted) -> Vec<Vec<str>> { device_commands(p, TUNNEL, "wireguard", "${tunnel_address(w)}/32") }

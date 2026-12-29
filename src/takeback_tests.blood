@@ -156,3 +156,14 @@ test "the router, the way in and the other machines are checked, also without a 
     p.addresses.clear()
     assert names(p) == ""
 }
+
+test "the way back only touches IPv4" { assert BACK_SERVICE.contains("ExecStart=-ip -4 -force -batch ") }
+
+test "another machine that goes away during a change does not forbid the change for good" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip route replace", ["the router"]), std.sys.Clock.Test } {
+        assert try_change(some_ways()).contains("m2")
+        std.sys.write_text("/calls", "") ?? ()
+        assert !try_change(some_ways()).contains("not tried again")
+        assert place_of("ip route replace") != 9999
+    }
+}

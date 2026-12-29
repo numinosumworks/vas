@@ -17,10 +17,12 @@ fn answers_connection(address: str, port: u16) -> bool needs { std.sys.Net } {
     }
 }
 
+const ROUTER: str = "the router"
+
 /// The router, from the route that leads everywhere.
 fn router_of(p: Present) -> Option<Way> {
     for r in p.routes {
-        if r.dst == "default" && parse_address(r.gateway).is_some() && is_device(r.dev) { return .Some(Way { name: "the router", address: r.gateway.clone(), device: r.dev.clone() }) }
+        if r.dst == "default" && parse_address(r.gateway).is_some() && is_device(r.dev) { return .Some(Way { name: ROUTER, address: r.gateway.clone(), device: r.dev.clone() }) }
     }
     .None
 }

@@ -11,8 +11,8 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 |---|---|---|
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
 | 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
-| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md) | busy |
-| 3 | Pods on one machine | open |
+| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) of `tests/takeback.py` failed: two mistakes in Vas and two in the test, all repaired. A new run has to show it | busy |
+| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). Code and quick tests are there, the test with 1,000 pods has not passed yet | busy |
 | 4 | Several machines | open |
 | 5 | Home addresses | open |
 | 6 | Agent interface | open |
@@ -62,7 +62,7 @@ On 29 December 2026 the owner approved the agreement between the works, `blood/c
 
 ## Blocked
 
-**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. Nothing in this repository was compared with the agreement, apart from the two points above.
+**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. It asked for a field with "merge" in its name, and `.claude/settings.json` refuses `gh api` with that word. At 16:20 the file was still not on the main branch. Nothing in this repository was compared with the agreement, apart from the two points above.
 
 What the owner has to do: merge the agreement, or put its text in this repository, or allow reading the branch that has it.
 
