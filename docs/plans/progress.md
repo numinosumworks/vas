@@ -11,12 +11,12 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 |---|---|---|
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
 | 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The [review](review-1-3.md) found nothing serious in it | done |
-| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [review](review-1-3.md) found four serious faults, all repaired with tests. `tests/takeback.py` has not passed yet. In the [second run](https://github.com/numinosumworks/vas/actions/runs/52549350496) routes and tunnel passed, and bridge and firewall table stopped at a mistake in the test, which waited for a call that never comes | busy |
+| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [review](review-1-3.md) found four serious faults, all repaired with tests. `tests/takeback.py` has not passed as a whole. In [run 52556115665](https://github.com/numinosumworks/vas/actions/runs/52556115665) on arm64, routes passed with 64 moments. The other kinds stopped because the test took its first picture before Linux had finished an IPv6 address, which is repaired in e91c347. **Open:** on x86-64, one moment of routes did not end its way back within 180 seconds, and the cause is not known yet | busy |
 | 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The [review](review-1-3.md) found small faults, all repaired, and the test passed again with them in [run 52556115509](https://github.com/numinosumworks/vas/actions/runs/52556115509) | done |
-| 4 | Several machines, [plan](step-4-several-machines.md). `tests/machines.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940). Open: the other machines look at the way in for SSH during a change, and the review | busy |
-| 5 | Home addresses. The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md). No product code yet | busy |
-| 6 | Agent interface | open |
-| 7 | Install, switch, upgrade, rollback, uninstall | open |
+| 4 | Several machines, [plan](step-4-several-machines.md). `tests/machines.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940) and again in [run 52564312664](https://github.com/numinosumworks/vas/actions/runs/52564312664). Open: the other machines look at the way in for SSH during a change, and the review | busy |
+| 5 | Home addresses. The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md), and the product code is written. The first run of `tests/homes.py`, [52563388987](https://github.com/numinosumworks/vas/actions/runs/52563388987), failed because the machines had not finished their tunnels, which is repaired in 18cb2ff. No run has passed yet, and the review is open | busy |
+| 6 | Agent interface, [plan](step-6-agent-interface.md). Written, with 145 quick tests that pass. `tests/agent.py` plants 13 faults on GitHub's machines and has not passed yet. The review is open | busy |
+| 7 | Install, switch, upgrade, rollback, uninstall | busy |
 | 8 | Skills, documents and the full list | open |
 
 ## Testing and when it is done
@@ -52,6 +52,13 @@ The list from [the design](../design.md). A box is ticked only after the command
 | Vas adds the approved package `yaml` | `connect --config` reads the form that `kubectl` uses |
 | When nothing at all answers before a change, Vas does not make it | The design keeps a change only when everything still answers. An older test of mine said the opposite and was replaced after the review |
 | A change that cut the machine off is not tried again for a day | Without an end, one failure forbade a repair for good |
+| Machines talk to each other on UDP 983, only through the tunnel | A port under 1024 can be used only by an administrator, so no app on a machine can pretend to be Vas |
+| A machine with the control server is the last choice to hold a home address | When it fails, its addresses could not move, because the leases are on it |
+| The change limit is counted on each machine | One count for all machines would need the control server, which can be gone |
+| Each machine tells the others through the tunnel what is wrong with it | `explain` then works from every machine, and no machine can give orders to another |
+| Large messages between machines find lost large packets, not `ping` | `ping` is not one of the four allowed programs |
+| The account of Vas in the cluster may also read pods and network policies | `explain` and `RULES_NOT_ENFORCED` need them |
+| The emergency stop works when the log cannot be written | A stop that fails on a full disk is worse than a missing line |
 | The tunnel uses UDP 51830 | The owner decided this on 29 December 2026. The throwaway program in `proof/` keeps 51820, because its result was made with it |
 
 ## From the owner during the night
@@ -72,4 +79,8 @@ What the owner has to do: merge the agreement, or put its text in this repositor
 
 ## Next
 
-Build step 2 from its plan. In step 4, build `connect --config FILE` with a token. Compare this repository with the agreement (rule L8) as soon as its text can be read. Let a second agent review step 1 as soon as the Mac has room for one.
+1. Look at the runs of commit e597bc0 or newer, and repair a red one first. `takeback` now prints what systemd did with the way back.
+2. Build step 7 from its plan.
+3. When `homes` passes, start the test that takes the power away 100 times.
+4. Let another agent review steps 4, 5 and 6, and the repairs of steps 1 to 3.
+5. Compare this repository with the agreement (rule L8) as soon as its text can be read.
