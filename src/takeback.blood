@@ -68,7 +68,7 @@ pub struct Way {
 }
 
 /// Finds out who answers on the home network.
-pub service Home default Home.Real {
+pub shareable service Home {
     fn answering(ways: Vec<Way>) -> Vec<str>
 }
 

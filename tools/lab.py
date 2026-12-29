@@ -288,7 +288,7 @@ class Lab:
     def look(self):
         """Prints what helps to understand a failed test."""
         for m in self.machines:
-            for command in ["ip addr", "ip route", "nft list tables", "wg show", "systemctl --failed --no-pager", "journalctl --no-pager -n 60 -u vas", "journalctl --no-pager -u 'k3s*' | grep -v 'network not ready' | tail -40"]:
+            for command in ["ip addr", "ip route", "nft list tables", "wg show", "tail -n +1 /run/vas/*.json", "systemctl --failed --no-pager", "journalctl --no-pager -n 60 -u vas", "journalctl --no-pager -u 'k3s*' | grep -v 'network not ready' | tail -40"]:
                 try:
                     print(f"--- {m.name}: {command}\n{m.run(command, check=False, timeout=20)}", flush=True)
                 except Exception as e:

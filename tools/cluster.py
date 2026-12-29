@@ -99,6 +99,8 @@ def start(lab, program):
         for name in names - {m.name}:
             accept(m, name)
     until("the nodes are ready", lambda: len(lab.ready_nodes()) == len(names), 180, 2)
+    # The machines change their network one after the other.
+    until("every machine finished its network", lambda: all(state(m).get("faults") == [] for m in lab.machines), 300, 2)
 
 
 def web(image, names, **spec):

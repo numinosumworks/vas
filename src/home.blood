@@ -84,27 +84,28 @@ fn pod_ways() -> Vec<Way> needs { std.sys.Fs } {
     ways
 }
 
-/// Asks on the real home network.
-pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net } {
+/// Asks on the real home network, for all ways at the same time: one that gives no answer takes some seconds.
+pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net, std.tasks.Tasks } {
     fn answering(ways: Vec<Way>) -> Vec<str> {
         let found: Vec<str> = []
-        for w in ways {
-            if w.device == "" {
-                if answers_connection(w.address, 22) { found.push(w.name.clone()) }
-                continue
-            }
-            if w.name == THE_PODS && found.contains(w.name) { continue }
-            // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
-            // A tunnel has no such answers, so there only a connection counts.
-            let way = run("ip", ["-4", "route", "get", w.address.clone()]) ?? ""
-            if w.device != TUNNEL && way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
-            for port in w.ports {
-                if answers_connection(w.address, port) {
-                    found.push("${w.name}, port $port")
-                    break
-                }
-            }
-        }
+        let answers = std.tasks.par_map(ways, { w => answers_of(w) })
+        for names in answers { for n in names { if !found.contains(n) { found.push(n.clone()) } } }
         found
     }
+}
+
+fn answers_of(w: Way) -> Vec<str> needs { std.sys.Process, std.sys.Net } {
+    let found: Vec<str> = []
+    if w.device == "" { return if answers_connection(w.address, 22) { [w.name.clone()] } else { [] } }
+    // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
+    // A tunnel has no such answers, so there only a connection counts.
+    let way = run("ip", ["-4", "route", "get", w.address.clone()]) ?? ""
+    if w.device != TUNNEL && way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
+    for port in w.ports {
+        if answers_connection(w.address, port) {
+            found.push("${w.name}, port $port")
+            break
+        }
+    }
+    found
 }
