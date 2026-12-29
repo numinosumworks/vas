@@ -9,7 +9,7 @@ const OWN_ADDRESSES: str = ",{\"ifname\":\"vas0\",\"addr_info\":[{\"local\":\"10
 const OWN_ROUTES: str = ",{\"dst\":\"10.42.1.0/24\",\"dev\":\"vas-wg\",\"prefsrc\":\"10.42.0.1\",\"flags\":[]},{\"dst\":\"10.42.2.0/24\",\"dev\":\"vas-wg\",\"prefsrc\":\"10.42.0.1\",\"flags\":[]}"
 
 fn seen(links: str, addresses: str, routes: str, tunnel: str, table: str) -> Present fails { Refused } {
-    read_present("$HOME_LINKS$links]", "$HOME_ADDRESSES$addresses]", "$HOME_ROUTES$routes]", tunnel, table)?
+    read_present(Said { links: "$HOME_LINKS$links]", addresses: "$HOME_ADDRESSES$addresses]", routes: "$HOME_ROUTES$routes]", tunnel: tunnel.clone(), table: table.clone() })?
 }
 
 fn tunnel_of(w: Wanted) -> str { tunnel_text(w, "cHJpdmF0ZWtleXByaXZhdGVrZXlwcml2YXRla2V5MTI=") }
@@ -61,14 +61,15 @@ test "going back puts everything of Vas in its place again" {
     assert text.trim() == """
 link add vas0 type bridge
 link set vas0 mtu 1420 up
+route flush dev vas0
 addr flush dev vas0 permanent
 addr add 10.42.0.1/24 dev vas0
 link set vas7f master vas0
 link add vas-wg type wireguard
 link set vas-wg mtu 1420 up
+route flush dev vas-wg
 addr flush dev vas-wg permanent
 addr add 10.42.0.0/32 dev vas-wg
-route flush dev vas-wg
 route replace 10.42.1.0/24 dev vas-wg src 10.42.0.1
 route replace 10.42.2.0/24 dev vas-wg src 10.42.0.1
 """

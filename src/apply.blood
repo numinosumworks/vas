@@ -1,0 +1,69 @@
+namespace vas
+
+/// What the network of this machine must look like. A machine can build it without the control server.
+const WANTED: str = "/var/lib/vas/wanted.json"
+const CHANGING: str = "/run/vas/changing"
+
+/// The rules that Vas asked for, and what `nft` made of them. `nft` writes rules in its own way, so
+/// the text alone does not show whether somebody changed them.
+@derive(std.Json)
+struct KnownTable { text: str, listed: str }
+
+/// The key of this machine. It is made here and never leaves this machine.
+fn own_key() -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let path = "$DATA/key"
+    if !there(path) { write_private(path, run("wg", ["genkey"])?)? }
+    (std.sys.Fs.read_text(path) catch { _ => fail Refused { code: "SYSTEM_FAILED", cause: "$path cannot be read" } }).trim().clone()
+}
+
+/// Makes the network of this machine as `w` says. Returns the kinds that were changed.
+fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    check_wanted(w)?
+    let lock = std.sys.Fs.lock_path(CHANGING) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$CHANGING cannot be used" } }
+    defer lock.release()
+    finish_left_over()?
+    refuse_used_range(look()?, w)?
+    let changed: Vec<str> = []
+
+    let now = look()?
+    let text = table_text(w)
+    let known = std.json.decode<KnownTable>(std.sys.Fs.read_text("$DATA/table.json") ?? "") ?? KnownTable { text: "", listed: "" }
+    if now.table == "" || known.text != text || known.listed != now.table {
+        write_private("$DATA/table", text)?
+        make_change(Change { kind: "firewall table", commands: [["nft", "-f", "$DATA/table"]] }, now, ways_of(now, w))?
+        write_private("$DATA/table.json", std.json.encode(KnownTable { text, listed: look()?.table }))?
+        changed.push("firewall table")
+    }
+
+    let now = look()?
+    let commands = bridge_commands(now, w)
+    if !commands.is_empty() {
+        make_change(Change { kind: "bridge", commands }, now, ways_of(now, w))?
+        changed.push("bridge")
+    }
+
+    let now = look()?
+    let settings = tunnel_text(w, own_key()?)
+    let commands = tunnel_commands(now, w)
+    if !commands.is_empty() || !same_tunnel(now.tunnel, settings) {
+        write_private("$DATA/tunnel", settings)?
+        commands.push(["wg", "syncconf", TUNNEL, "$DATA/tunnel"])
+        make_change(Change { kind: "tunnel", commands }, now, ways_of(now, w))?
+        changed.push("tunnel")
+    }
+
+    let now = look()?
+    let commands = route_commands(now, w)
+    if !commands.is_empty() {
+        make_change(Change { kind: "routes", commands }, now, ways_of(now, w))?
+        changed.push("routes")
+    }
+    changed
+}
+
+/// Makes the network of this machine as the saved state says.
+pub fn apply_saved() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    let text = std.sys.Fs.read_text(WANTED) catch { _ => fail Refused { code: "NOT_READY", cause: "$WANTED cannot be read" } }
+    let w = std.json.decode<Wanted>(text) catch { std.json.Bad { .. } => fail Refused { code: "BAD_INPUT", cause: "$WANTED is not in the form that Vas writes" } }
+    apply(w)?
+}

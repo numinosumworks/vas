@@ -1,0 +1,195 @@
+"""Every kind of change is made badly, and Vas is stopped by force at every moment of it.
+
+Use on a machine of GitHub: sudo python3 tests/takeback.py target/vas
+
+Four machines work at the same time, one for each kind of change. On each, programs with the names
+`ip`, `nft`, `wg`, `systemctl` and `arping` come first in the path of Vas. They count the calls and
+pass them on. At a chosen call they stop Vas, or cut the machine off. The way back does not use them.
+"""
+import json
+import pathlib
+import re
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
+from lab import Failed, main, say, until  # noqa: E402
+
+PROGRAM = sys.argv[1]
+BACK = "/var/lib/vas/takeback"
+LIMIT = 180
+WRAPPER = r"""#!/bin/sh
+p=$(basename "$0")
+n=$(($(cat /lab/n) + 1))
+echo $n > /lab/n
+echo "$p $*" >> /lab/calls
+. /lab/plan
+stop() { echo "$n $p $*" > /lab/stopped; kill -KILL $PPID; exit 1; }
+[ "$n" = "$STOP" ] && stop
+case "$p $*" in $STOP_BEFORE) stop ;; esac
+PATH=/usr/sbin:/usr/bin:/sbin:/bin "$p" "$@"
+s=$?
+case "$p $*" in $CUT) PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -c "$HOW" ;; esac
+case "$p $*" in $STOP_AFTER) stop ;; esac
+exit $s
+"""
+# For each kind: how to make only this change needed, the last program of the change, and what goes wrong in it.
+KINDS = {
+    "firewall table": ("nft delete table ip vas", "nft -f*", "nft add chain ip vas input '{ type filter hook input priority 0; policy drop; }'"),
+    "bridge": ("ip link set vas0 mtu 1400", "ip link set vas0*", "ip route replace 192.168.77.0/25 dev vas0"),
+    "tunnel": ("ip link set vas-wg mtu 1400", "wg syncconf*", "ip route replace 192.168.77.0/25 dev vas-wg"),
+    "routes": ("ip route flush dev vas-wg", "ip route replace*", "ip route replace 192.168.77.0/25 dev vas-wg"),
+}
+
+
+def quote(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def test(lab):
+    results = []
+
+    def answers(m):
+        """Whether another device at home gets an answer from SSH."""
+        return lab.phone(f"curl -s --connect-timeout 1 -m 1 telnet://{m.address}:22 </dev/null | head -c 3", check=False) == "SSH"
+
+    def picture(m):
+        """All devices, addresses, routes and rules, without counters and times."""
+        text = m.run("ip -br link | sort; ip -4 -br addr | sort; ip route show table all | sort; nft list ruleset; wg show vas-wg allowed-ips; ip -o link show | grep -o 'vas[^ ]*: .*mtu [0-9]*' | sed 's/<.*>//'", check=False)
+        return re.sub(r"counter packets \d+ bytes \d+", "", text)
+
+    def plan(m, stop="", before="none", after="none", cut="none", how=""):
+        lines = [f"STOP={quote(str(stop))}", f"STOP_BEFORE={quote(before)}", f"STOP_AFTER={quote(after)}", f"CUT={quote(cut)}", f"HOW={quote(how)}"]
+        # In a test the same change comes back many times. Vas would refuse that after three times in an hour.
+        m.run(f"echo 0 > /lab/n; rm -f /lab/calls /lab/stopped {BACK}/history; cat > /lab/plan", input="\n".join(lines) + "\n")
+
+    def apply(m, wrapped=True):
+        path = "/lab/bin:" if wrapped else ""
+        return m.run(f"PATH={path}/usr/sbin:/usr/bin:/sbin:/bin /usr/local/bin/vas apply", check=False, timeout=170).strip()
+
+    def good(m):
+        """The normal state, which a repair by Vas must always reach."""
+        m.run(f"rm -f {BACK}/history")
+        said = apply(m, wrapped=False)
+        if '"ok":true' not in said:
+            raise Failed(f"{m.name}: a normal change does not work: {said}")
+        if m.run(f"ls {BACK}/armed {BACK}/taken-back; systemctl is-active vas-takeback.timer", check=False).strip() != "inactive":
+            raise Failed(f"{m.name}: something is left over after a normal change")
+
+    def prepare(m):
+        m.put(PROGRAM, "/usr/local/bin/vas")
+        m.run("mkdir -p /lab/bin /var/lib/vas && chmod 700 /var/lib/vas")
+        for p in ("ip", "nft", "wg", "systemctl", "arping"):
+            m.write(f"/lab/bin/{p}", WRAPPER, "0755")
+        # Rules of the owner, which nobody may touch.
+        m.run("nft add table inet owner && nft add chain inet owner own '{ type filter hook input priority 5; }' && nft add rule inet owner own tcp dport 9999 drop")
+        wanted(m, [])
+        good(m)
+        return m.run("wg show vas-wg public-key").strip()
+
+    def wanted(m, others):
+        m.write("/var/lib/vas/wanted.json", json.dumps({"v": 1, "range": f"10.42.{m.number}.0/24", "cluster": "10.42.0.0/16", "others": others}), "0600")
+
+    def outcome(m, name, before, start):
+        """The machine must answer, and look as before the change or as after a good one."""
+        took = until(f"{m.name} answers after: {name}", lambda: answers(m), LIMIT, 0.5)
+        total = time.monotonic() - start
+        if total > LIMIT:
+            raise Failed(f"{name}: it took {total:.0f} s")
+        until(f"{name}: the way back has ended", lambda: "armed" not in m.run(f"ls {BACK}"), LIMIT, 1)
+        if before is not None and picture(m) != before:
+            raise Failed(f"{name}: the network is not as before\n--- before\n{before}\n--- now\n{picture(m)}")
+        results.append((name, total, took))
+
+    def one_kind(m, kind):
+        spoil, last, how = KINDS[kind]
+        plan(m)
+        m.run(spoil)
+        said = apply(m)
+        calls = m.run("cat /lab/calls").splitlines()
+        if kind not in said or "start vas-takeback.timer" not in "\n".join(calls):
+            raise Failed(f"{kind}: the change was not made: {said}")
+        say(f"{m.name}: a change to the {kind} calls {len(calls)} programs")
+
+        # 1. A bad change while Vas lives. It takes the change back itself.
+        m.run(spoil)
+        before = picture(m)
+        plan(m, cut=last, how=how)
+        start = time.monotonic()
+        said = apply(m)
+        if "CHANGE_TAKEN_BACK" not in said:
+            raise Failed(f"{kind}: a bad change was not noticed: {said}")
+        outcome(m, f"{kind}, bad change", before, start)
+        if "CHANGE_TAKEN_BACK" not in apply(m, wrapped=False):
+            raise Failed(f"{kind}: a change that cut the machine off was tried again")
+        good(m)
+
+        # 2. The same bad change, and Vas is stopped by force before each program that it calls.
+        moments = [dict(stop=n + 1) for n in range(len(calls))]
+        # And around the programs that it calls only after a bad change.
+        moments += [dict(before="*start vas-takeback.service"), dict(after="*start vas-takeback.service"), dict(after=last)]
+        for moment in moments:
+            m.run(spoil)
+            before = picture(m)
+            plan(m, cut=last, how=how, **moment)
+            start = time.monotonic()
+            said = apply(m)
+            stopped = m.run("cat /lab/stopped", check=False).strip()
+            if said or not stopped:
+                raise Failed(f"{kind}, {moment}: Vas was not stopped: {said}")
+            outcome(m, f"{kind}, stopped before or after `{stopped}`", before, start)
+            good(m)
+
+        # 3. The machine loses power in the middle of the bad change.
+        m.run(spoil)
+        plan(m, cut=last, how=how, after=last)
+        apply(m)
+        start = time.monotonic()
+        m.kill()
+        m.start()
+        until(f"{m.name} is up", m.is_up, LIMIT, 1)
+        outcome(m, f"{kind}, loses power", None, start)
+        if "taken-back" not in m.run(f"ls {BACK}"):
+            raise Failed(f"{kind}: the way back did not run after the restart")
+        good(m)
+        say(f"PASS {kind}: {len(moments)} moments")
+
+    keys = lab.each(prepare)
+    for m in lab.machines:
+        wanted(m, [{"name": o.name, "address": o.address, "range": f"10.42.{o.number}.0/24", "key": k} for o, k in zip(lab.machines, keys) if o is not m])
+    lab.each(good)
+    for m in lab.machines:
+        for o in lab.machines:
+            m.run(f"ping -c 1 -W 5 -I 10.42.{m.number}.1 10.42.{o.number}.1")
+    say("PASS every machine reaches the bridge of every other one through the tunnel")
+
+    # A rule of somebody else, added while the change waits for the timer, must stay.
+    m = lab.machines[0]
+    spoil, last, how = KINDS["firewall table"]
+    m.run(spoil)
+    plan(m, cut=last, how=how, after=last)
+    apply(m)
+    m.run("nft add rule inet owner own tcp dport 9998 drop")
+    until("the timer has ended", lambda: "armed" not in m.run(f"ls {BACK}"), LIMIT, 1)
+    if "9998" not in m.run("nft list table inet owner") or "9999" not in m.run("nft list table inet owner"):
+        raise Failed("a rule of the owner is gone")
+    good(m)
+    say("PASS a rule that the owner added in the meantime is still there")
+
+    # With threads, one failure must not hide the others.
+    failures = []
+
+    def work(pair):
+        try:
+            one_kind(*pair)
+        except Exception as e:
+            failures.append(f"{pair[1]}: {e}")
+    lab.each(work, list(zip(lab.machines, KINDS)))
+    for name, total, _ in sorted(results, key=lambda r: -r[1])[:12]:
+        print(f"{total:6.1f} s  {name}")
+    if failures:
+        raise Failed("\n\n".join(failures))
+    say(f"PASS {len(results)} bad or interrupted changes. The machine always answered again, after {max(r[1] for r in results):.0f} s at most")
+
+
+main(test, count=4, memory=1024)

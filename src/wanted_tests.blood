@@ -33,7 +33,7 @@ test "a range knows what is inside it" {
     assert all.covers(one) && !one.covers(all) && !all.covers(next)
     assert all.has(0x0a2affff) && !all.has(0x0a2b0000)
     assert all.meets(one) && one.meets(all) && !all.meets(next)
-    assert one.at(1) == "10.42.255.1" && one.text() == "10.42.255.0/24"
+    assert one.at(1) == "10.42.255.1"
 }
 
 test "a key has the form of WireGuard" {

@@ -59,7 +59,6 @@ fn Range.has(r: Range, address: u32) -> bool { address >= r.first && address <= 
 fn Range.covers(r: Range, other: Range) -> bool { r.has(other.first) && r.has(other.last()) }
 fn Range.meets(r: Range, other: Range) -> bool { r.has(other.first) || other.has(r.first) }
 fn Range.at(r: Range, n: u32) -> str { address_text(r.first + n) }
-fn Range.text(r: Range) -> str { "${address_text(r.first)}/${r.bits}" }
 
 fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
 

@@ -1,0 +1,93 @@
+namespace vas
+
+/// Ports on which a machine or a router often listens. A refused connection is also an answer.
+const KNOWN_PORTS: [u16; 6] = [22, 53, 80, 443, 6443, 10250]
+
+/// Whether a connection to this address gets any answer, also a refusal.
+fn answers_connection(address: str, port: u16) -> bool needs { std.sys.Net } {
+    let ip = try { std.sys.Ipv4Addr.parse(address)? } catch { std.Malformed { .. } => return false }
+    let tried = try std.sys.Net.connect(.V4 { ip, port }, .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+    match move tried {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        }
+        // Linux says 111 for a refused connection.
+        .Err(e) => e.kind is .Other { code: 111 },
+    }
+}
+
+/// The router, from the route that leads everywhere.
+fn router_of(p: Present) -> Option<Way> {
+    for r in p.routes {
+        if r.dst == "default" && parse_address(r.gateway).is_some() && is_device(r.dev) { return .Some(Way { name: "the router", address: r.gateway.clone(), device: r.dev.clone() }) }
+    }
+    .None
+}
+
+/// An address of this machine, and the device that has it. Those of Vas itself do not count.
+struct OwnAddress { device: str, address: str, bits: u32 }
+
+fn own_addresses(p: Present) -> Vec<OwnAddress> {
+    let found: Vec<OwnAddress> = []
+    for a in p.addresses {
+        if a.ifname == BRIDGE || a.ifname == TUNNEL || !is_device(a.ifname) { continue }
+        for i in a.addr_info {
+            let .Some(address) = parse_address(i.local) else { continue }
+            if is_home_address(address) && i.prefixlen >= 8 && i.prefixlen <= 30 { found.push(OwnAddress { device: a.ifname.clone(), address: i.local.clone(), bits: i.prefixlen.to_u32() }) }
+        }
+    }
+    found
+}
+
+/// The own address in the same network as `other`.
+fn own_beside(p: Present, other: str) -> Option<OwnAddress> {
+    let .Some(there) = parse_address(other) else { return .None }
+    for own in own_addresses(p) {
+        let .Some(here) = parse_address(own.address) else { continue }
+        if (here >> (32 - own.bits)) == (there >> (32 - own.bits)) { return .Some(own.clone()) }
+    }
+    .None
+}
+
+/// Everything that must still work after a change: the router, the way in, and the other machines.
+fn ways_of(p: Present, w: Wanted) -> Vec<Way> {
+    let ways: Vec<Way> = []
+    let inside: Vec<str> = []
+    if router_of(p) is .Some(router) {
+        if own_beside(p, router.address) is .Some(own) { inside.push(own.address.clone()) }
+        ways.push(router)
+    }
+    for o in w.others {
+        if own_beside(p, o.address) is .Some(own) {
+            if !inside.contains(own.address) { inside.push(own.address.clone()) }
+            ways.push(Way { name: o.name.clone(), address: o.address.clone(), device: own.device.clone() })
+        }
+    }
+    if inside.is_empty() { for own in own_addresses(p) { inside.push(own.address.clone()) } }
+    for address in inside { ways.push(Way { name: "SSH on $address", address: address.clone(), device: "" }) }
+    ways
+}
+
+/// Asks on the real home network.
+pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net } {
+    fn answering(ways: Vec<Way>) -> Vec<str> {
+        let found: Vec<str> = []
+        for w in ways {
+            if w.device == "" {
+                if answers_connection(w.address, 22) { found.push(w.name.clone()) }
+                continue
+            }
+            // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
+            let way = run("ip", ["-4", "route", "get", w.address.clone()]) ?? ""
+            if way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
+            for port in KNOWN_PORTS {
+                if answers_connection(w.address, port) {
+                    found.push("${w.name}, port $port")
+                    break
+                }
+            }
+        }
+        found
+    }
+}

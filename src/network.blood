@@ -22,10 +22,12 @@ struct Route { dst: str = "", gateway: str = "", dev: str = "", prefsrc: str = "
 /// The network of this machine as it is now.
 pub struct Present { links: Vec<Link>, addresses: Vec<Addresses>, routes: Vec<Route>, tunnel: str, table: str }
 
-/// Reads what `ip -j`, `wg showconf` and `nft list table` say. Something that is not there is empty.
-fn read_present(links: str, addresses: str, routes: str, tunnel: str, table: str) -> Present fails { Refused } {
+/// What the programs of Linux said. A tunnel or table that is not there is empty.
+struct Said { links: str, addresses: str, routes: str, tunnel: str = "", table: str = "" }
+
+fn read_present(said: Said) -> Present fails { Refused } {
     try {
-        Present { links: std.json.decode<Vec<Link>>(links)?, addresses: std.json.decode<Vec<Addresses>>(addresses)?, routes: std.json.decode<Vec<Route>>(routes)?, tunnel: tunnel.clone(), table: table.clone() }
+        Present { links: std.json.decode<Vec<Link>>(said.links)?, addresses: std.json.decode<Vec<Addresses>>(said.addresses)?, routes: std.json.decode<Vec<Route>>(said.routes)?, tunnel: said.tunnel.clone(), table: said.table.clone() }
     } catch { std.json.Bad { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "the answer of `ip` cannot be read" } }
 }
 
@@ -137,13 +139,13 @@ fn saved_ip(p: Present) -> str {
         }
         text.push("link add $name type $kind\n")
         for l in p.links { if l.ifname == name { text.push("link set $name mtu ${l.mtu} ${if l.flags.contains("UP") { "up" } else { "down" }}\n") } }
+        text.push("route flush dev $name\n")
         text.push("addr flush dev $name permanent\n")
         for a in p.fixed_addresses(name) { text.push("addr add $a dev $name\n") }
         if name == BRIDGE {
             for l in p.links { if l.master == BRIDGE && is_device(l.ifname) { text.push("link set ${l.ifname} master $BRIDGE\n") } }
             continue
         }
-        text.push("route flush dev $name\n")
         for r in p.routes {
             if r.dev != name || parse_range(r.dst).is_none() { continue }
             text.push("route replace ${r.dst} dev $name")

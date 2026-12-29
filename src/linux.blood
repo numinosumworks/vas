@@ -1,0 +1,43 @@
+namespace vas
+
+const PROGRAM_NS: u64 = 20_000_000_000
+
+/// The package of Debian and Ubuntu that has a program.
+fn package_of(program: str) -> str {
+    match program {
+        "ip" => "iproute2",
+        "nft" => "nftables",
+        "wg" => "wireguard-tools",
+        "arping" => "iputils-arping",
+        _ => program.clone(),
+    }
+}
+
+/// Runs a program with its arguments, never through a shell, and returns what it printed.
+fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = PROGRAM_NS
+    let what = "`$program ${args.get_cloned(0) ?? ""}`"
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Refused { code: "PROGRAM_MISSING", cause: "$program is not installed. It is in the package ${package_of(program)}" },
+        std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$what cannot be started" },
+        // `wg` repeats a key that it does not understand, so its words are never passed on.
+        std.sys.Nonzero { output } => {
+            let said = if program == "wg" { "" } else { output.stderr.trim().lines().get_cloned(0) ?? "" }
+            fail Refused { code: "SYSTEM_FAILED", cause: if said == "" { "$what did not work" } else { "$what did not work: $said" } }
+        }
+    }
+}
+
+/// The network of this machine now.
+pub fn look() -> Present needs { std.sys.Process } fails { Refused } {
+    let links = run("ip", ["-j", "-d", "link", "show"])?
+    let addresses = run("ip", ["-j", "-4", "addr", "show"])?
+    let routes = run("ip", ["-j", "-4", "route", "show", "table", "main"])?
+    let tables = run("nft", ["list", "tables", "ip"])?
+    let table = if tables.lines().contains("table ip vas") { run("nft", ["list", "table", "ip", "vas"])? } else { "" }
+    let present = read_present(Said { links, addresses, routes, table })?
+    if present.has_device(TUNNEL, "wireguard") { present.tunnel = run("wg", ["showconf", TUNNEL])? }
+    present
+}

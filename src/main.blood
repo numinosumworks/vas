@@ -7,12 +7,30 @@ pub fn version_json() -> str {
     "{\"ok\":true,\"name\":\"vas\",\"version\":\"$VERSION\"}"
 }
 
+@derive(std.Json)
+struct Applied { v: u64, ok: bool, changed: Vec<str> }
+
+@derive(std.Json)
+struct Failure { v: u64, ok: bool, code: str, cause: str }
+
 /// Runs the command given on the command line. Exit status 2 means wrong use.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "version" {
         std.sys.Stdio.write_out("${version_json()}\n")?
         return 0
+    }
+    // Only for the service and for tests. It is not in the list of commands.
+    if args.len() == 1 && args[0] == "apply" {
+        let (answer, status) = try {
+            std.sys.Fs.make_dir_all("/run/vas")?
+            (std.json.encode(Applied { v: 1, ok: true, changed: apply_saved()? }), 0u8)
+        } catch {
+            Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8),
+            _ => ?,
+        }
+        std.sys.Stdio.write_out("$answer\n")?
+        return status
     }
     2
 }
