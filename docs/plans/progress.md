@@ -42,6 +42,23 @@ The list from [the design](../design.md). A box is ticked only after the command
 | [x] | Speed between two machines is at least 90% of Flannel with WireGuard | `tests/speed.py` | Passed in [run 52600636047](https://github.com/numinosumworks/vas/actions/runs/52600636047) with 92% on x86-64 in virtual machines and 92% on arm64 in network namespaces. Before that, x86-64 passed once with 96% ([run 52575810691](https://github.com/numinosumworks/vas/actions/runs/52575810691)) and failed three times: 68% ([run 52577441632](https://github.com/numinosumworks/vas/actions/runs/52577441632)), 73% ([run 52579342139](https://github.com/numinosumworks/vas/actions/runs/52579342139)) and 77% ([run 52588358942](https://github.com/numinosumworks/vas/actions/runs/52588358942)). Then the test began to load WireGuard again before each candidate, see the choices. The limit did not change. arm64 always passed, with 90% to 94% |
 | [x] | The program is under 20 MB and uses under 30 MB of memory on each machine | `tests/speed.py` | Passed in [run 52575810691](https://github.com/numinosumworks/vas/actions/runs/52575810691), x86-64 in virtual machines and arm64 in network namespaces. 4.0 MB and 3.4 MB, with at most 13.9 MB and 7.1 MB of memory |
 
+All slow tests passed on both processors with the final program. The commits after 163c5ac changed only `tests/install.py` and this file.
+
+| Test | Commit | Run |
+|---|---|---|
+| `proof` | 163c5ac | [52600635957](https://github.com/numinosumworks/vas/actions/runs/52600635957) |
+| `pods` | 163c5ac | [52600636025](https://github.com/numinosumworks/vas/actions/runs/52600636025) |
+| `takeback` | 163c5ac | [52600636083](https://github.com/numinosumworks/vas/actions/runs/52600636083) |
+| `machines` | 163c5ac | [52600636003](https://github.com/numinosumworks/vas/actions/runs/52600636003) |
+| `homes` | 163c5ac | [52600636035](https://github.com/numinosumworks/vas/actions/runs/52600636035) |
+| `agent` | 163c5ac | [52600635986](https://github.com/numinosumworks/vas/actions/runs/52600635986) |
+| `agreement` | 163c5ac | [52600636177](https://github.com/numinosumworks/vas/actions/runs/52600636177) |
+| `official` | 163c5ac | [52600636007](https://github.com/numinosumworks/vas/actions/runs/52600636007) |
+| `speed` | 163c5ac | [52600636047](https://github.com/numinosumworks/vas/actions/runs/52600636047) |
+| `power` | 163c5ac | [52600635987](https://github.com/numinosumworks/vas/actions/runs/52600635987) |
+| `fresh-agent` | 163c5ac | [52600635952](https://github.com/numinosumworks/vas/actions/runs/52600635952) |
+| `install`, with `systems` | 642ca49 | [52606310785](https://github.com/numinosumworks/vas/actions/runs/52606310785) |
+
 ## Choices
 
 | Choice | Why |
