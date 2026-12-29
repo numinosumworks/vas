@@ -6,4 +6,8 @@ Only the owner can approve an exception or change a rule. No exceptions are poss
 
 ## Exceptions
 
-None yet. Each one needs the rule number, the reason and the date it will be looked at again.
+Each one needs the rule number, the reason and when it will be looked at again.
+
+| Rule | Exception | Reason | Looked at again |
+|---|---|---|---|
+| L1 | Vas calls the programs `ip`, `nft`, `wg` and `arping` | Blood has no package that changes the network settings of Linux. See [decision 0001](docs/adr/0001-use-the-tools-of-linux.md) | Before the first release, and when Blood has such a package |
