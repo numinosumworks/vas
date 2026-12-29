@@ -21,10 +21,10 @@
 
 ## Tasks
 
-- [ ] The way back, with the units
-- [ ] Releases and `install.sh`
-- [ ] `on` and `off`
-- [ ] `upgrade`, `rollback` and `uninstall`
+- [x] The way back, with the units
+- [x] Releases and `install.sh`
+- [x] `on` and `off`
+- [x] `upgrade`, `rollback` and `uninstall`
 - [ ] `tests/install.py` on GitHub, on the four supported systems for the parts without a cluster
 
 ## End check

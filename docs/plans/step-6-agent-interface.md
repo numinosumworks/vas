@@ -16,12 +16,12 @@
 
 ## Tasks
 
-- [ ] Shared stop and limit, what each machine tells the others, repairs that stop
-- [ ] Socket, change engine, log
-- [ ] `status`, `addresses`, `doctor`, `report`
-- [ ] `explain`
-- [ ] `move`, `pause`, and the commands of the owner
-- [ ] Command line and MCP
+- [x] Shared stop and limit, what each machine tells the others, repairs that stop
+- [x] Socket, change engine, log
+- [x] `status`, `addresses`, `doctor`, `report`
+- [x] `explain`
+- [x] `move`, `pause`, and the commands of the owner
+- [x] Command line and MCP
 - [ ] `tests/agent.py` on GitHub: an agent user that tries everything, and ten planted faults
 
 ## End check

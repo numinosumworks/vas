@@ -17,7 +17,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 5 | Home addresses, [plan](step-5-home-addresses.md). The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md). `tests/homes.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484). Open: the review | busy |
 | 6 | Agent interface, [plan](step-6-agent-interface.md). `tests/agent.py` has not passed as a whole. In [run 52570548595](https://github.com/numinosumworks/vas/actions/runs/52570548595) the permissions, the tools, the emergency stop and the first planted fault passed on both processors. Then the test itself looked too early after a move, which is repaired in 340aef7. Open: the other planted faults, and the review | busy |
 | 7 | Install, switch, upgrade, rollback, uninstall, [plan](step-7-install-and-switch.md). Written, with quick tests that pass. `tests/install.py` and `tests/systems.py` have not run yet, because GitHub had no free machine. The review is open | busy |
-| 8 | Skills, documents, the prepared [fresh-agent test](../../evals/fresh-agent.md) and the full list. The documents are written. The tests with 100 power cuts, the official tests, the speed and the rehearsal of the fresh-agent test wait for a free machine | busy |
+| 8 | [Plan](step-8-skills-and-list.md). Skills, documents, the prepared [fresh-agent test](../../evals/fresh-agent.md) and the full list. The documents are written. The tests with 100 power cuts, the official tests, the speed and the rehearsal of the fresh-agent test wait for a free machine | busy |
 
 ## Testing and when it is done
 
