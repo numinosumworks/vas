@@ -7,6 +7,7 @@ stays as it is, so they do not disturb each other. On each of the four, programs
 `ip`, `nft`, `wg`, `systemctl` and `arping` come first in the path of Vas. They count the calls and
 pass them on. At a chosen call they stop Vas, or cut the machine off. The way back does not use them.
 """
+import fnmatch
 import json
 import pathlib
 import re
@@ -37,7 +38,7 @@ exit $s
 # For each kind: how to make only this change needed, the last program of the change, and what goes wrong in it.
 KINDS = {
     "firewall table": ("nft delete table ip vas", "nft -f*", "nft add chain ip vas input '{ type filter hook input priority 0; policy drop; }'"),
-    "bridge": ("ip link set vas0 mtu 1400", "ip link set vas0*", "ip route replace 192.168.77.0/25 dev vas0"),
+    "bridge": ("ip link set vas0 mtu 1400", "ip link set vas0 *", "ip route replace 192.168.77.0/25 dev vas0"),
     "tunnel": ("ip link set vas-wg mtu 1400", "wg syncconf*", "ip route replace 192.168.77.0/25 dev vas-wg"),
     "routes": ("ip route flush dev vas-wg", "ip route replace*", "ip route replace 192.168.77.0/25 dev vas-wg"),
 }
@@ -145,9 +146,12 @@ def test(lab):
         good(m)
 
         # 2. The same bad change, and Vas is stopped by force before each program that it calls.
-        moments = [dict(stop=n + 1) for n in range(len(calls))]
-        # And around the programs that it calls only after a bad change.
+        # After the last program of the change, the number of calls depends on how long the checks take.
+        # So only the first checks have a number, and later moments have a name.
+        changed = max(n for n, call in enumerate(calls, 1) if fnmatch.fnmatch(call, last))
+        moments = [dict(stop=n) for n in range(1, changed + 4)]
         moments += [dict(before="*start vas-takeback.service"), dict(after="*start vas-takeback.service"), dict(after=last)]
+        moments += [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer")]
         for moment in moments:
             m.run(spoil)
             before = picture(m)
@@ -160,8 +164,10 @@ def test(lab):
             outcome(m, f"{kind}, stopped before or after `{stopped}`", before, start)
             good(m)
 
-        # 3. A good change, and Vas is stopped by force around the end of the timer.
-        for moment in [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer"), dict(before="*--property=ActiveState*")]:
+        # 3. A good change, and Vas is stopped by force at every call after the change, and around the end of the timer.
+        late = [dict(stop=n) for n in range(changed + 1, len(calls) + 1)]
+        late += [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer"), dict(before="*--property=ActiveState*")]
+        for moment in late:
             m.run(spoil)
             plan(m, **moment)
             start = time.monotonic()
@@ -185,7 +191,7 @@ def test(lab):
             raise Failed(f"{kind}: the way back did not run after the restart")
         good(m)
         connect_pod(m)
-        say(f"PASS {kind}: {len(moments)} moments")
+        say(f"PASS {kind}: {len(moments)} moments of a bad change and {len(late)} of a good one")
 
     keys = lab.each(prepare)
     *tested, quiet = lab.machines
