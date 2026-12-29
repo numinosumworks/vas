@@ -19,6 +19,7 @@ const BACK_SERVICE: str = """
 [Unit]
 Description=Puts the network back after a change of Vas that was not finished
 ConditionPathExists=/var/lib/vas/takeback/armed
+StartLimitIntervalSec=0
 After=local-fs.target
 Before=vas.service k3s.service k3s-agent.service
 
@@ -33,14 +34,12 @@ ExecStart=mv -f /var/lib/vas/takeback/armed /var/lib/vas/takeback/taken-back
 WantedBy=multi-user.target
 """
 
-const BACK_TIMER: str = """
-[Unit]
-Description=Puts the network back when Vas does not finish a change
-
-[Timer]
-OnActiveSec=120
-AccuracySec=1
-"""
+/// Waits, and then starts a way back. It is a service that sleeps and not a timer unit, because
+/// systemd starts the count of a timer unit again at every `daemon-reload`. When somebody kills it, the
+/// way back starts at once.
+fn wait_unit(back: str, seconds: u64) -> str {
+    "[Unit]\nDescription=Starts $back when Vas does not finish a change\nStartLimitIntervalSec=0\nOnFailure=$back.service\n\n[Service]\nType=exec\nExecStart=/bin/sh -c 'sleep $seconds && systemctl start --no-block $back.service'\n"
+}
 
 /// One change to the network of this machine.
 pub struct Change {
@@ -104,11 +103,11 @@ fn remove_file(path: str) needs { std.sys.Fs } fails { Refused } {
 fn prepare_way_back() needs { std.sys.Fs, std.sys.Process } fails { Refused } {
     std.sys.Fs.make_dir_all(BACK) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$BACK cannot be made" } }
     let service = "$UNITS/vas-takeback.service"
-    let timer = "$UNITS/vas-takeback.timer"
-    if (std.sys.Fs.read_text(service) ?? "") == BACK_SERVICE && (std.sys.Fs.read_text(timer) ?? "") == BACK_TIMER && there("$BACK/ready") { return }
+    let timer = "$UNITS/vas-takeback-wait.service"
+    if (std.sys.Fs.read_text(service) ?? "") == BACK_SERVICE && (std.sys.Fs.read_text(timer) ?? "") == wait_unit("vas-takeback", 120) && there("$BACK/ready") { return }
     remove_file("$BACK/ready")?
     write_private(service, BACK_SERVICE)?
-    write_private(timer, BACK_TIMER)?
+    write_private(timer, wait_unit("vas-takeback", 120))?
     let _ = run("systemctl", ["daemon-reload"])?
     let _ = run("systemctl", ["enable", "vas-takeback.service"])?
     write_private("$BACK/ready", "")?
@@ -146,7 +145,7 @@ fn take_back(id: str, kind: str, cut: bool) needs { std.sys.Fs, std.sys.Process,
         write_private(ARMED, std.json.encode(Armed { id: id.clone(), kind: kind.clone(), time: now_seconds() }))?
         let _ = run("systemctl", ["start", "vas-takeback.service"])?
     }
-    let _ = run("systemctl", ["stop", "vas-takeback.timer"])?
+    let _ = run("systemctl", ["stop", "vas-takeback-wait.service"])?
     remove_file(TAKEN_BACK)?
     remember_taken_back(id, kind, cut)?
 }
@@ -172,13 +171,11 @@ fn make_change(c: Change, now: Present, ways: Vec<Way>) needs { std.sys.Fs, std.
     write_private("$BACK/wg", now.tunnel)?
     write_private(ARMED, std.json.encode(Armed { id: c.id(), kind: c.kind.clone(), time: now_seconds() }))?
     try {
-        // A timer that ended but was not stopped still counts as active, and starting it does nothing.
-        if run("systemctl", ["show", "--property=SubState", "--value", "vas-takeback.timer"])?.trim() == "elapsed" { let _ = run("systemctl", ["stop", "vas-takeback.timer"])? }
-        let _ = run("systemctl", ["start", "vas-takeback.timer"])?
-        let _ = run("systemctl", ["is-active", "vas-takeback.timer"])?
+        let _ = run("systemctl", ["start", "vas-takeback-wait.service"])?
+        let _ = run("systemctl", ["is-active", "vas-takeback-wait.service"])?
     } catch {
         Refused { code, cause } => {
-            let _ = run("systemctl", ["stop", "vas-takeback.timer"]) ?? ""
+            let _ = run("systemctl", ["stop", "vas-takeback-wait.service"]) ?? ""
             remove_file(ARMED)?
             fail Refused { code, cause: "nothing was changed, because the way back cannot be prepared: $cause" }
         }
@@ -200,7 +197,7 @@ fn make_change(c: Change, now: Present, ways: Vec<Way>) needs { std.sys.Fs, std.
         } catch { Refused { .. } => "The timer takes it back within two minutes" }
         fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the change to the ${c.kind} did not work: $why. $went" }
     }
-    let _ = run("systemctl", ["stop", "vas-takeback.timer"])?
+    let _ = run("systemctl", ["stop", "vas-takeback-wait.service"])?
     // The timer can have ended in the last moment. Then the change is gone, also when all is well.
     // The order matters: the way back first stops running and then this file is there.
     if is_going_back() || there(TAKEN_BACK) { return finish_late(c)? }

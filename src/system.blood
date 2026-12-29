@@ -359,8 +359,8 @@ fn rollback_program(confirm: str) -> str needs { std.sys.Process, std.sys.Fs, st
 
 /// Removes every file and service of Vas. The network of pods must be gone already.
 fn remove_all() needs { std.sys.Process, std.sys.Fs } fails { Refused } {
-    let units: Vec<str> = ["vas.service", "vas-takeback.timer", "vas-takeback.service"]
-    for name in [SWITCH, UPGRADE] { for kind in ["timer", "service"] { units.push("${back_unit(name)}.$kind") } }
+    let units: Vec<str> = ["vas.service", "vas-takeback-wait.service", "vas-takeback.service"]
+    for name in [SWITCH, UPGRADE] { for kind in ["-wait.service", ".service"] { units.push("${back_unit(name)}$kind") } }
     for u in units {
         if !there("$UNITS/$u") { continue }
         let _ = run("systemctl", ["disable", "--now", u.clone()])?

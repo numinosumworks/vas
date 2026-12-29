@@ -17,7 +17,7 @@ layer LateLinux(at: str): std.sys.Process needs { std.sys.Fs } {
             std.sys.Fs.rename(ARMED, TAKEN_BACK)?
             before.push("WAY BACK\n")
         }
-        if line == "systemctl start vas-takeback.timer" {
+        if line == "systemctl start vas-takeback-wait.service" {
             for name in ["nft", "ip", "wg", "armed"] { if std.sys.Fs.exists("$BACK/$name")? { before.push("SAVED $name\n") } }
         }
         std.sys.write_text("/calls", "$before$line\n")?

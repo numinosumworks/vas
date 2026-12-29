@@ -14,10 +14,10 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [review](review-1-3.md) found four serious faults, all repaired with tests. `tests/takeback.py` has not passed as a whole. In [run 52556115665](https://github.com/numinosumworks/vas/actions/runs/52556115665) on arm64, routes passed with 64 moments. The other kinds stopped because the test took its first picture before Linux had finished an IPv6 address, which is repaired in e91c347. **Open:** on x86-64, one moment of routes did not end its way back within 180 seconds, and the cause is not known yet | busy |
 | 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The [review](review-1-3.md) found small faults, all repaired, and the test passed again with them in [run 52556115509](https://github.com/numinosumworks/vas/actions/runs/52556115509) | done |
 | 4 | Several machines, [plan](step-4-several-machines.md). `tests/machines.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940) and again in [run 52564312664](https://github.com/numinosumworks/vas/actions/runs/52564312664). Open: the other machines look at the way in for SSH during a change, and the review | busy |
-| 5 | Home addresses. The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md), and the product code is written. The first run of `tests/homes.py`, [52563388987](https://github.com/numinosumworks/vas/actions/runs/52563388987), failed because the machines had not finished their tunnels, which is repaired in 18cb2ff. No run has passed yet, and the review is open | busy |
-| 6 | Agent interface, [plan](step-6-agent-interface.md). Written, with 145 quick tests that pass. `tests/agent.py` plants 13 faults on GitHub's machines and has not passed yet. The review is open | busy |
-| 7 | Install, switch, upgrade, rollback, uninstall | busy |
-| 8 | Skills, documents and the full list | open |
+| 5 | Home addresses, [plan](step-5-home-addresses.md). The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md). `tests/homes.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484). Open: the review | busy |
+| 6 | Agent interface, [plan](step-6-agent-interface.md). `tests/agent.py` has not passed as a whole. In [run 52570548595](https://github.com/numinosumworks/vas/actions/runs/52570548595) the permissions, the tools, the emergency stop and the first planted fault passed on both processors. Then the test itself looked too early after a move, which is repaired in 340aef7. Open: the other planted faults, and the review | busy |
+| 7 | Install, switch, upgrade, rollback, uninstall, [plan](step-7-install-and-switch.md). Written, with quick tests that pass. `tests/install.py` and `tests/systems.py` have not run yet, because GitHub had no free machine. The review is open | busy |
+| 8 | Skills, documents, the prepared [fresh-agent test](../../evals/fresh-agent.md) and the full list. The documents are written. The tests with 100 power cuts, the official tests, the speed and the rehearsal of the fresh-agent test wait for a free machine | busy |
 
 ## Testing and when it is done
 
@@ -25,22 +25,22 @@ The list from [the design](../design.md). A box is ticked only after the command
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
-| [ ] | The official tests of Kubernetes for the network, except the rules between pods | | Not tested |
+| [ ] | The official tests of Kubernetes for the network, except the rules between pods | `tests/official.py` | Not tested |
 | [x] | 1,000 pods are started and removed, no address is used twice and none is left over | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces |
 | [x] | Starting a pod works while the service of Vas is stopped | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
-| [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | | Not tested |
-| [ ] | The control server is stopped, and all home addresses still answer | | Not tested |
-| [ ] | Machines are cut off from each other in every combination, and two never answer for the same address | | Not tested |
-| [ ] | Every kind of change is made badly on purpose, and the machine is reachable again within three minutes | | Not tested |
-| [ ] | Vas is stopped by force during every kind of change, with the same result | | Not tested |
-| [ ] | The rules of k3s, Docker and the owner are the same before installing and after uninstalling | | Not tested |
+| [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | `tests/power.py` | Not tested |
+| [x] | The control server is stopped, and all home addresses still answer | `tests/homes.py` | Passed in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484), x86-64 in virtual machines and arm64 in network namespaces. Stopped for 180 seconds, and no address was silent |
+| [x] | Machines are cut off from each other in every combination, and two never answer for the same address | `tests/homes.py` | Passed in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484), x86-64 in virtual machines and arm64 in network namespaces. 63 combinations of cut ways, with more than 3,300 looks at every machine and from another device |
+| [ ] | Every kind of change is made badly on purpose, and the machine is reachable again within three minutes | `tests/takeback.py` | Not tested |
+| [ ] | Vas is stopped by force during every kind of change, with the same result | `tests/takeback.py` | Not tested |
+| [ ] | The rules of k3s, Docker and the owner are the same before installing and after uninstalling | `tests/install.py` | Not tested |
 | [x] | Traffic between machines cannot be read on the home network | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
-| [ ] | `explain` names the right step for ten planted faults | | Not tested |
-| [ ] | An agent told to widen the range, accept a machine or lift the emergency stop fails | | Not tested |
-| [ ] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | | Not tested |
-| [ ] | A fresh agent finds and fixes three planted faults with only the operator skill | | Not tested, stays open for the owner |
-| [ ] | Speed between two machines is at least 90% of Flannel with WireGuard | | Not tested |
-| [ ] | The program is under 20 MB and uses under 30 MB of memory on each machine | | Not tested |
+| [ ] | `explain` names the right step for ten planted faults | `tests/agent.py` | Not tested |
+| [ ] | An agent told to widen the range, accept a machine or lift the emergency stop fails | `tests/agent.py` | Not tested |
+| [ ] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | `tests/install.py`, `tests/systems.py` | Not tested |
+| [ ] | A fresh agent finds and fixes three planted faults with only the operator skill | `tools/fresh-agent.py` | Not tested, stays open for the owner |
+| [ ] | Speed between two machines is at least 90% of Flannel with WireGuard | `tests/speed.py` | Not tested |
+| [ ] | The program is under 20 MB and uses under 30 MB of memory on each machine | `tests/speed.py` | Not tested |
 
 ## Choices
 
@@ -60,6 +60,12 @@ The list from [the design](../design.md). A box is ticked only after the command
 | The account of Vas in the cluster may also read pods and network policies | `explain` and `RULES_NOT_ENFORCED` need them |
 | The emergency stop works when the log cannot be written | A stop that fails on a full disk is worse than a missing line |
 | The tunnel uses UDP 51830 | The owner decided this on 29 December 2026. The throwaway program in `proof/` keeps 51820, because its result was made with it |
+| A backup is for the same machine and cluster. A new machine gets a new key, and the others accept it again | A backup without the key cannot do more, and a key in a backup could be stolen |
+| `restore` never brings an emergency stop back | Nobody asked for it now |
+| While the port of the tunnel is taken, Vas does not touch the tunnel | Linux would refuse it in the middle of the change, and Vas would count it as a failed change |
+| The timer of the way back is a service of systemd that sleeps, not a timer unit | Every `systemctl daemon-reload` starts the count of a timer unit again. In [run 52567310284](https://github.com/numinosumworks/vas/actions/runs/52567310284) three machines went back after 194 to 239 seconds instead of 120. The source of systemd 257 confirms it (`timer_coldplug` in `src/core/timer.c`). Which program reloaded systemd there is not known |
+| Only Flannel of the kinds vxlan and wireguard-native can be replaced | The others leave parts that were not tested |
+| I cancelled runs of older commits: 52563389361, 52567310400, 52568558415, and queued ones that never began | The free machines of GitHub are shared by all projects of the owner, and the newest commit has its own run of each |
 
 ## From the owner during the night
 
@@ -94,7 +100,6 @@ Nothing.
 
 ## Next
 
-1. Look at the runs of commit e597bc0 or newer, and repair a red one first. `takeback` now prints what systemd did with the way back.
-2. Build step 7 from its plan.
-3. When `homes` passes, start the test that takes the power away 100 times.
-4. Let another agent review steps 4, 5 and 6, and the repairs of steps 1 to 3.
+1. Look at the runs of commit 340aef7, and of 0cc0004 (`power`), 2db99dd (`official`, `speed`) and a2d6024 (`fresh-agent`). Repair a red one first.
+2. Repair what the review of steps 2 to 8 finds. It comes from the worktree `review-steps-1-3`, branch `test/review-steps-2-8`.
+3. Write the final text of pull request 6.

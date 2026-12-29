@@ -236,7 +236,7 @@ def test(lab):
     a.spawn(f"vas upgrade --file /root/releases/silent.release --confirm {seen['confirm']}")
     time.sleep(8)
     a.run("pkill -KILL -f '[v]as upgrade --file'")
-    until("the timer brought the version before back", lambda: vas(a, "status").get("version") == "0.1.0", 300, 3)
+    until("the way back brought the version before back", lambda: vas(a, "status").get("version") == "0.1.0", 300, 3)
     now_runs("0.1.0", "after an upgrade that was stopped by force")
     for m in lab.machines:
         done(m, "upgrade --file /root/releases/second.release")

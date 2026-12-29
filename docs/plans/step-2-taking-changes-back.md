@@ -8,7 +8,7 @@
 - **What is wanted** is in `/var/lib/vas/wanted.json`. The internal command `vas apply` makes the machine look like it. Later the service calls the same code. A machine can then build its network without the control server.
 - **Kinds of change:** the firewall table, the bridge, the tunnel with its other machines, and the routes. Each kind that differs is one change with its own timer. Nothing differs: no change and no timer.
 - **Saved state** is in `/var/lib/vas/takeback/`, only for root: `nft`, `ip` and `wg`, in the form that `nft -f`, `ip -force -batch` and `wg syncconf` read.
-- **The way back** is `vas-takeback.service`, which only calls these programs. `vas-takeback.timer` starts it after 120 seconds. The service is also enabled at boot and runs when the file `armed` exists.
+- **The way back** is `vas-takeback.service`, which only calls these programs. `vas-takeback-wait.service` sleeps for 120 seconds and then starts it. A timer unit of systemd is not good enough, because every `systemctl daemon-reload` starts its count again. The service is also enabled at boot and runs when the file `armed` exists.
 - **Order:** save, write `armed`, start the timer, look that it is active, change, check, stop the timer, look that the way back is not running, remove `armed`.
 - **A failed check** starts the way back at once, without waiting for the timer.
 - **Vas starts and finds `armed`:** its last change was not finished, so it starts the way back first.

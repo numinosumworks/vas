@@ -12,11 +12,7 @@ fn back_unit(name: str) -> str { "vas-$name-back" }
 
 /// It also runs at boot, when the machine lost power in the middle.
 fn back_service(name: str) -> str {
-    "[Unit]\nDescription=Undoes a change of Vas that was not finished: $name\nConditionPathExists=$BACKS/$name.armed\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/bin/sh $BACKS/$name.sh\nTimeoutStartSec=900\n\n[Install]\nWantedBy=multi-user.target\n"
-}
-
-fn back_timer(name: str, seconds: u64) -> str {
-    "[Unit]\nDescription=Undoes a change of Vas when it does not finish: $name\n\n[Timer]\nOnActiveSec=$seconds\nAccuracySec=1\n"
+    "[Unit]\nDescription=Undoes a change of Vas that was not finished: $name\nConditionPathExists=$BACKS/$name.armed\nStartLimitIntervalSec=0\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/bin/sh $BACKS/$name.sh\nTimeoutStartSec=900\n\n[Install]\nWantedBy=multi-user.target\n"
 }
 
 fn put_file(path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
@@ -34,18 +30,18 @@ fn WayBack.arm(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused
     // The last line shows that every line before it ran.
     write_private("$at.sh", "${b.script}\nmv -f $at.armed $at.done\n")?
     put_file("$UNITS/$unit.service", back_service(b.name))?
-    put_file("$UNITS/$unit.timer", back_timer(b.name, b.seconds))?
+    put_file("$UNITS/$unit-wait.service", wait_unit(unit, b.seconds))?
     let _ = run("systemctl", ["daemon-reload"])?
     let _ = run("systemctl", ["enable", "$unit.service"])?
-    // A timer that has ended still counts as active, and starting it would do nothing.
-    let _ = run("systemctl", ["stop", "$unit.timer"])?
+    // One that is left from before would end too early.
+    let _ = run("systemctl", ["stop", "$unit-wait.service"])?
     remove_file("$at.done")?
     write_private("$at.armed", "")?
     try {
-        let _ = run("systemctl", ["start", "$unit.timer"])?
-        let _ = run("systemctl", ["is-active", "$unit.timer"])?
+        let _ = run("systemctl", ["start", "$unit-wait.service"])?
+        let _ = run("systemctl", ["is-active", "$unit-wait.service"])?
     } catch { Refused { code, cause } => {
-        let _ = run("systemctl", ["stop", "$unit.timer"]) ?? ""
+        let _ = run("systemctl", ["stop", "$unit-wait.service"]) ?? ""
         remove_file("$at.armed")?
         fail Refused { code, cause: "nothing was changed, because the way back cannot be prepared: $cause" }
     } }
@@ -54,7 +50,7 @@ fn WayBack.arm(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused
 /// The change is good, so it stays. When the way back began in the last moment, it wins.
 fn WayBack.keep(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
     let unit = back_unit(b.name)
-    let _ = run("systemctl", ["stop", "$unit.timer"])?
+    let _ = run("systemctl", ["stop", "$unit-wait.service"])?
     let state = run("systemctl", ["show", "--property=ActiveState", "--value", "$unit.service"])?.trim().clone()
     if state == "activating" || !there("$BACKS/${b.name}.armed") {
         b.go()?
@@ -68,7 +64,7 @@ fn WayBack.go(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused 
     let unit = back_unit(b.name)
     let said = try run_for("systemctl", ["start", "$unit.service"], LONG_NS)
     if said.is_err() || !there("$BACKS/${b.name}.done") { fail Refused { code: "SYSTEM_FAILED", cause: "going back did not end. See journalctl -u $unit. It is tried again when the machine starts" } }
-    let _ = run("systemctl", ["stop", "$unit.timer"])?
+    let _ = run("systemctl", ["stop", "$unit-wait.service"])?
 }
 
 /// Makes a change that can take minutes. When `work` fails, everything is undone.

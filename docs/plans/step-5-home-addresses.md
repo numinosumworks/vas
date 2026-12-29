@@ -18,12 +18,12 @@
 
 ## Tasks
 
-- [ ] The rules of holding, with the simulation
-- [ ] Services, slices and leases from the cluster, and which address each service gets
-- [ ] Messages between machines, with the newest range, and the rules of the firewall for them
-- [ ] The loop: renew, ask, probe, take, announce, let go
-- [ ] `vas range FIRST LAST` with a preview
-- [ ] `tests/homes.py` on GitHub: moving, a stopped control server, cuts in every combination, a device that already has an address
+- [x] The rules of holding, with the simulation
+- [x] Services, slices and leases from the cluster, and which address each service gets
+- [x] Messages between machines, with the newest range, and the rules of the firewall for them
+- [x] The loop: renew, ask, probe, take, announce, let go
+- [x] `vas range FIRST LAST` with a preview
+- [x] `tests/homes.py` on GitHub: moving, a stopped control server, cuts in every combination, a device that already has an address
 - [ ] `tests/power.py` on GitHub: 100 times without power
 
 ## End check

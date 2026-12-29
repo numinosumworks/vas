@@ -65,7 +65,7 @@ true
 
 // Vas stops first, and the way back of a smaller change must not bring its network back.
 const SWITCH_BACK: str = r#"
-systemctl stop vas vas-takeback.timer vas-takeback.service
+systemctl stop vas vas-takeback-wait.service vas-takeback.service
 systemctl stop "$unit" || exit 1
 rm -f /var/lib/vas/takeback/armed /var/lib/vas/takeback/taken-back
 rm -f /var/lib/vas/accepted.json /var/lib/vas/wanted.json /var/lib/vas/refused.json /var/lib/vas/made /var/lib/vas/table.json

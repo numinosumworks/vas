@@ -8,6 +8,7 @@ stays as it is, so they do not disturb each other. On each of the four, programs
 pass them on. At a chosen call they stop Vas, or cut the machine off. The way back does not use them.
 """
 import fnmatch
+import itertools
 import json
 import pathlib
 import re
@@ -22,9 +23,13 @@ BACK = "/var/lib/vas/takeback"
 LIMIT = 180
 WRAPPER = r"""#!/bin/sh
 p=$(basename "$0")
+# Vas starts some programs at the same time, so the counter needs a lock.
+exec 9> /lab/lock
+flock 9
 n=$(($(cat /lab/n) + 1))
 echo $n > /lab/n
 echo "$p $*" >> /lab/calls
+exec 9>&-
 . /lab/plan
 stop() { echo "$n $p $*" > /lab/stopped; kill -KILL $PPID; exit 1; }
 [ "$n" = "$STOP" ] && stop
@@ -77,7 +82,7 @@ def test(lab):
         said = apply(m, wrapped=False)
         if '"ok":true' not in said:
             raise Failed(f"{m.name}: a normal change does not work: {said}")
-        if m.run(f"ls {BACK}/armed {BACK}/taken-back; systemctl is-active vas-takeback.timer", check=False).strip() != "inactive":
+        if m.run(f"ls {BACK}/armed {BACK}/taken-back; systemctl is-active vas-takeback-wait.service", check=False).strip() != "inactive":
             raise Failed(f"{m.name}: something is left over after a normal change")
 
     def prepare(m):
@@ -105,7 +110,7 @@ def test(lab):
         until(f"{m.name}: the pod answers after {when}", lambda: m.run(f"ping -c 1 -W 1 {m.pod}"), 30, 0.5)
 
     def waiting(m):
-        states = m.run("systemctl show --property=ActiveState --value vas-takeback.timer vas-takeback.service", check=False).split()
+        states = m.run("systemctl show --property=ActiveState --value vas-takeback-wait.service vas-takeback.service", check=False).split()
         return any(s in ("active", "activating") for s in states)
 
     def outcome(m, name, before, start):
@@ -130,7 +135,7 @@ def test(lab):
         m.run(spoil)
         said = apply(m)
         calls = m.run("cat /lab/calls").splitlines()
-        if kind not in said or "start vas-takeback.timer" not in "\n".join(calls):
+        if kind not in said or "start vas-takeback-wait.service" not in "\n".join(calls):
             raise Failed(f"{kind}: the change was not made: {said}")
         say(f"{m.name}: a change to the {kind} calls {len(calls)} programs")
 
@@ -153,7 +158,7 @@ def test(lab):
         changed = max(n for n, call in enumerate(calls, 1) if fnmatch.fnmatch(call, last))
         moments = [dict(stop=n) for n in range(1, changed + 4)]
         moments += [dict(before="*start vas-takeback.service"), dict(after="*start vas-takeback.service"), dict(after=last)]
-        moments += [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer")]
+        moments += [dict(before="*stop vas-takeback-wait.service"), dict(after="*stop vas-takeback-wait.service")]
         for moment in moments:
             m.run(spoil)
             before = picture(m)
@@ -167,14 +172,20 @@ def test(lab):
             good(m)
 
         # 3. A good change, and Vas is stopped by force at every call after the change, and around the end of the timer.
-        late = [dict(stop=n) for n in range(changed + 1, len(calls) + 1)]
-        late += [dict(before="*stop vas-takeback.timer"), dict(after="*stop vas-takeback.timer"), dict(before="*--property=ActiveState*")]
-        for moment in late:
+        # The number of calls differs a little each time, so it goes on until a change ends before its moment.
+        named = [dict(before="*stop vas-takeback-wait.service"), dict(after="*stop vas-takeback-wait.service"), dict(before="*--property=ActiveState*")]
+        late = 0
+        for moment in itertools.chain(named, (dict(stop=n) for n in range(changed + 1, 200))):
             m.run(spoil)
             plan(m, **moment)
             start = time.monotonic()
-            apply(m)
-            stopped = m.run("cat /lab/stopped").strip()
+            said = apply(m)
+            stopped = m.run("cat /lab/stopped", check=False).strip()
+            if '"ok":true' in said and "stop" in moment and late >= 8:
+                break
+            if said or not stopped:
+                raise Failed(f"{kind}, {moment}: Vas was not stopped: {said}")
+            late += 1
             outcome(m, f"{kind}, good change, stopped before or after `{stopped}`", None, start)
             good(m)
 
@@ -193,7 +204,7 @@ def test(lab):
             raise Failed(f"{kind}: the way back did not run after the restart")
         good(m)
         connect_pod(m)
-        say(f"PASS {kind}: {len(moments)} moments of a bad change and {len(late)} of a good one")
+        say(f"PASS {kind}: {len(moments)} moments of a bad change and {late} of a good one")
 
     keys = lab.each(prepare)
     *tested, quiet = lab.machines
@@ -217,14 +228,24 @@ def test(lab):
     m.run("nft add rule inet owner own tcp dport 9998 drop")
     device = m.run(f"ip -o -4 addr show | grep 'inet {m.address}/'").split()[1]
     m.run(f"ip addr add 192.168.77.201/32 dev {device} && ip route add 198.51.100.0/24 dev {device}")
-    until("the timer has ended", lambda: "armed" not in m.run(f"ls {BACK}"), LIMIT, 1)
+    # Another program can reload systemd all the time, such as while it installs packages.
+    until("the way back has run", lambda: "armed" not in m.run(f"systemctl daemon-reload; ls {BACK}"), LIMIT, 5)
     if "9998" not in m.run("nft list table inet owner") or "9999" not in m.run("nft list table inet owner"):
         raise Failed("a rule of the owner is gone")
     if "192.168.77.201/32" not in m.run("ip addr") or "198.51.100.0/24" not in m.run("ip route"):
         raise Failed("an address or a route of the owner is gone")
     m.run(f"ip addr del 192.168.77.201/32 dev {device} && ip route del 198.51.100.0/24 dev {device}")
     good(m)
-    say("PASS a rule, an address and a route that the owner added in the meantime are still there")
+    say("PASS a rule, an address and a route that the owner added in the meantime are still there, and reloads of systemd do not delay the way back")
+
+    # Somebody kills the program that waits.
+    m.run(spoil)
+    plan(m, cut=last, how=how, after=last)
+    apply(m)
+    m.run("systemctl kill --signal=KILL vas-takeback-wait.service")
+    until("the way back has run at once", lambda: "armed" not in m.run(f"ls {BACK}"), 30, 1)
+    good(m)
+    say("PASS when the waiting program is killed, the way back runs at once")
 
     # With threads, one failure must not hide the others.
     failures = []
@@ -235,7 +256,7 @@ def test(lab):
         except Exception as e:
             failures.append(f"{pair[1]}: {e}")
             m = pair[0]
-            shown = "date; cat /proc/uptime /lab/n /lab/stopped /lab/calls; ls -l --full-time /var/lib/vas/takeback; systemctl show vas-takeback.timer vas-takeback.service; journalctl --no-pager -o short-precise -n 80 -u vas-takeback.timer -u vas-takeback.service"
+            shown = "date; cat /proc/uptime /lab/n /lab/stopped /lab/calls; ls -l --full-time /var/lib/vas/takeback; systemctl show vas-takeback-wait.service vas-takeback.service; journalctl --no-pager -o short-precise -n 80 -u vas-takeback-wait.service -u vas-takeback.service"
             try:
                 print(f"--- {pair[1]} on {m.name} failed: {e}\n{m.run(shown, check=False, timeout=60)}", flush=True)
             except Exception as again:  # noqa: BLE001

@@ -85,7 +85,7 @@ test "a long change has its way back before it begins, and a failed one goes bac
     provide { std.sys.MemFs() } {
         assert long_change([], true) == "done"
         let calls = std.sys.Fs.read_text("/calls")?
-        assert calls.contains("systemctl start vas-test-back.timer") && !calls.contains("start vas-test-back.service") && !there("$BACKS/test.armed")
+        assert calls.contains("systemctl start vas-test-back-wait.service") && !calls.contains("start vas-test-back.service") && !there("$BACKS/test.armed")
         assert std.sys.Fs.read_text("$BACKS/test.sh")?.ends_with("true\nmv -f $BACKS/test.armed $BACKS/test.done\n")
     }
     provide { std.sys.MemFs() } {
@@ -93,6 +93,6 @@ test "a long change has its way back before it begins, and a failed one goes bac
         assert said.starts_with("CHANGE_TAKEN_BACK it is broken") && std.sys.Fs.read_text("/calls")?.contains("systemctl start vas-test-back.service")
     }
     provide { std.sys.MemFs() } {
-        assert long_change(["systemctl start vas-test-back.timer"], true).contains("nothing was changed") && !there("$BACKS/test.armed")
+        assert long_change(["systemctl start vas-test-back-wait.service"], true).contains("nothing was changed") && !there("$BACKS/test.armed")
     }
 }

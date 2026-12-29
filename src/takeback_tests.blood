@@ -9,12 +9,12 @@ layer FakeLinux(broken: Vec<str>): std.sys.Process needs { std.sys.Fs } {
         std.sys.write_text("/calls", "${std.sys.Fs.read_text("/calls") ?? ""}$line\n")?
         if line.starts_with("install -d ") { std.sys.Fs.make_dir_all(words[words.len() - 1])? }
         // As in systemd, the timer is active only between its start and its stop.
-        let timer = (std.sys.Fs.read_text("/calls") ?? "").lines().filter { c => c == "systemctl start vas-takeback.timer" || c == "systemctl stop vas-takeback.timer" }
-        let is_off = line == "systemctl is-active vas-takeback.timer" && (timer.is_empty() || timer[timer.len() - 1].contains("stop"))
+        let timer = (std.sys.Fs.read_text("/calls") ?? "").lines().filter { c => c == "systemctl start vas-takeback-wait.service" || c == "systemctl stop vas-takeback-wait.service" }
+        let is_off = line == "systemctl is-active vas-takeback-wait.service" && (timer.is_empty() || timer[timer.len() - 1].contains("stop"))
         let works = !is_off && !broken.any({ b => line.contains(b) })
         // What systemd does when the way back is started.
         if works && line == "systemctl start vas-takeback.service" && std.sys.Fs.exists(ARMED)? { std.sys.Fs.rename(ARMED, TAKEN_BACK)? }
-        let said = if words[0] == "ss" { std.sys.Fs.read_text("/port-${line.split(":")[1]}") ?? "" } else if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback.timer" { "active\n" } else if line.starts_with("arping -D") { std.sys.Fs.read_text("/answers") ?? "" } else if line.starts_with("arping -c 1") && there("/router") { "reply" } else { "" }
+        let said = if words[0] == "ss" { std.sys.Fs.read_text("/port-${line.split(":")[1]}") ?? "" } else if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback-wait.service" { "active\n" } else if line.starts_with("arping -D") { std.sys.Fs.read_text("/answers") ?? "" } else if line.starts_with("arping -c 1") && there("/router") { "reply" } else { "" }
         std.sys.Output { status: .Code { code: if works { 0 } else { 1 } }, stdout: if works { said } else { "" }, stderr: "" }
     }
     fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }
@@ -52,10 +52,10 @@ fn try_change(ways: Vec<Way>) -> str needs { std.sys.Fs, std.sys.Process, std.sy
 test "the way back stands before the change and is gone after it" {
     provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
         assert try_change(some_ways()) == "done"
-        assert place_of("systemctl enable vas-takeback.service") < place_of("systemctl start vas-takeback.timer")
-        assert place_of("systemctl start vas-takeback.timer") < place_of("systemctl is-active vas-takeback.timer")
-        assert place_of("systemctl is-active vas-takeback.timer") < place_of("ip route replace")
-        assert place_of("ip route replace") < place_of("systemctl stop vas-takeback.timer")
+        assert place_of("systemctl enable vas-takeback.service") < place_of("systemctl start vas-takeback-wait.service")
+        assert place_of("systemctl start vas-takeback-wait.service") < place_of("systemctl is-active vas-takeback-wait.service")
+        assert place_of("systemctl is-active vas-takeback-wait.service") < place_of("ip route replace")
+        assert place_of("ip route replace") < place_of("systemctl stop vas-takeback-wait.service")
         assert place_of("systemctl start vas-takeback.service") == 9999
         assert !(std.sys.Fs.exists(ARMED) ?? true) && !(std.sys.Fs.exists(TAKEN_BACK) ?? true)
         assert (std.sys.Fs.read_text("$BACK/ip") ?? "") == "link del vas0\nlink del vas-wg\n"
@@ -64,7 +64,7 @@ test "the way back stands before the change and is gone after it" {
 }
 
 test "without a timer nothing is changed" {
-    for broken in ["start vas-takeback.timer", "is-active vas-takeback.timer", "daemon-reload", "enable vas-takeback.service"] {
+    for broken in ["start vas-takeback-wait.service", "is-active vas-takeback-wait.service", "daemon-reload", "enable vas-takeback.service"] {
         provide { std.sys.MemFs(), FakeLinux([broken.clone()]), FakeHome("", []), std.sys.Clock.Test } {
             assert try_change(some_ways()) != "done"
             assert place_of("ip route replace") == 9999
@@ -125,7 +125,7 @@ test "a program that fails in the middle of a change takes it back" {
 test "when the way back cannot be started by Vas, the timer keeps running" {
     provide { std.sys.MemFs(), FakeLinux(["start vas-takeback.service"]), FakeHome("ip route replace", []), std.sys.Clock.Test } {
         assert try_change(some_ways()).starts_with("CHANGE_TAKEN_BACK")
-        assert place_of("systemctl stop vas-takeback.timer") == 9999
+        assert place_of("systemctl stop vas-takeback-wait.service") == 9999
         assert std.sys.Fs.exists(ARMED) ?? false
     }
 }
@@ -135,7 +135,7 @@ test "a change that Vas did not finish is taken back when it starts again" {
         std.sys.Fs.make_dir_all(BACK) ?? ()
         std.sys.write_text(ARMED, std.json.encode(Armed { id: "x", kind: "routes", time: 1 })) ?? ()
         finish_left_over() catch { Refused { .. } => { assert false } }
-        assert place_of("systemctl start vas-takeback.service") < place_of("systemctl stop vas-takeback.timer")
+        assert place_of("systemctl start vas-takeback.service") < place_of("systemctl stop vas-takeback-wait.service")
         assert !(std.sys.Fs.exists(ARMED) ?? true)
     }
 }
@@ -199,4 +199,9 @@ test "another machine that goes away during a change does not forbid the change 
         assert !try_change(some_ways()).contains("not tried again")
         assert place_of("ip route replace") != 9999
     }
+}
+
+test "a reload of systemd cannot delay the way back" {
+    let unit = wait_unit("vas-x-back", 900)
+    assert unit.contains("sleep 900 && systemctl start --no-block vas-x-back.service") && unit.contains("OnFailure=vas-x-back.service") && !unit.contains("[Timer]")
 }
