@@ -12,7 +12,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
 | 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
 | 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) of `tests/takeback.py` failed: two mistakes in Vas and two in the test, all repaired. A new run has to show it | busy |
-| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). 200 calls at once and calls stopped by force passed in the [first run](https://github.com/numinosumworks/vas/actions/runs/52549350728) of `tests/pods.py`. The part with 1,000 pods has not run yet, because the test asked Kubernetes too early | busy |
+| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The review is still open | busy |
 | 4 | Several machines, [plan](step-4-several-machines.md) | open |
 | 5 | Home addresses | open |
 | 6 | Agent interface | open |
@@ -26,8 +26,8 @@ The list from [the design](../design.md). A box is ticked only after the command
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
 | [ ] | The official tests of Kubernetes for the network, except the rules between pods | | Not tested |
-| [ ] | 1,000 pods are started and removed, no address is used twice and none is left over | | Not tested |
-| [ ] | Starting a pod works while the service of Vas is stopped | | Not tested |
+| [x] | 1,000 pods are started and removed, no address is used twice and none is left over | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces |
+| [ ] | Starting a pod works while the service of Vas is stopped | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces. The service does not exist yet, so this runs again after step 4 |
 | [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | | Not tested |
 | [ ] | The control server is stopped, and all home addresses still answer | | Not tested |
 | [ ] | Machines are cut off from each other in every combination, and two never answer for the same address | | Not tested |

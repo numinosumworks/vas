@@ -18,11 +18,11 @@
 
 ## Tasks
 
-- [ ] Build the text of the saved state from the output of `ip -j` and `nft`: tests with recorded output
-- [ ] Work out the differences between wanted and present state: tests with recorded output
-- [ ] Refuse a wanted state with a wrong name, address, key or range, before it becomes an argument (S5)
-- [ ] The order of a change, tested with programs that are not real
-- [ ] The units of systemd
+- [x] Build the text of the saved state from the output of `ip -j` and `nft`: tests with recorded output
+- [x] Work out the differences between wanted and present state: tests with recorded output
+- [x] Refuse a wanted state with a wrong name, address, key or range, before it becomes an argument (S5)
+- [x] The order of a change, tested with programs that are not real
+- [x] The units of systemd
 - [ ] `tests/takeback.py` on GitHub: each kind of change made badly, and Vas stopped by force before and after each program that it calls
 
 ## How the test makes a change go wrong
