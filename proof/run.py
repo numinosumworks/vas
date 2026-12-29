@@ -48,17 +48,21 @@ def test(lab):
     print(address)
     if len(set(address.values())) != 6:
         raise Failed("two pods have one address")
-    # A pod answers a moment after it is ready.
-    until("pods answer", lambda: SECRET in fetch(a, "friend-m1", address["web-m2"]), 30)
-    capture = subprocess.Popen(["tcpdump", "-ni", "home0", "-s0", "-A", "host", b.address], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    time.sleep(2)
+    # A pod is ready a moment before its web server listens. Each one must answer itself first.
+    for one in address:
+        until(f"{one} answers itself", lambda: SECRET in fetch(a, one, "127.0.0.1"), 30)
+    # `m2` is the cable between machine 2 and the home network.
+    capture = subprocess.Popen(["tcpdump", "-lnUi", "m2", "-s0", "-A"], stdout=open("/lab/capture", "wb"), stderr=open("/lab/capture.log", "wb"))
+    until("tcpdump listens", lambda: "listening" in pathlib.Path("/lab/capture.log").read_text(), 20, 0.2)
     for one in address:
         for other in address:
             if SECRET not in fetch(a, one, address[other]):
                 raise Failed(f"{one} does not reach {other}")
     time.sleep(1)
     capture.terminate()
-    seen = capture.communicate()[0].decode(errors="replace")
+    capture.wait(10)
+    print(pathlib.Path("/lab/capture.log").read_text())
+    seen = pathlib.Path("/lab/capture").read_text(errors="replace")
     tunnel = seen.count(f"{b.address}.51820")
     if SECRET in seen or tunnel < 20:
         raise Failed(f"the home network shows the text: {SECRET in seen}, packets of the tunnel: {tunnel}")
