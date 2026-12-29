@@ -57,6 +57,8 @@ def test(lab):
 
     def picture(m):
         """All devices, addresses, routes and rules, without counters and times."""
+        # Linux adds the route of a new IPv6 address only after it looked for a second owner of that address.
+        until(f"{m.name}: Linux finished its new addresses", lambda: not m.run("ip -6 -o addr show tentative").strip(), 30, 0.2)
         text = m.run("ip -br link | sort; ip -4 -br addr | sort; ip route show table all | sort; nft list ruleset; wg show vas-wg allowed-ips; ip -o link show | grep -o 'vas[^ ]*: .*mtu [0-9]*' | sed 's/<.*>//'", check=False)
         return re.sub(r"counter packets \d+ bytes \d+", "", text)
 
@@ -232,6 +234,12 @@ def test(lab):
             one_kind(*pair)
         except Exception as e:
             failures.append(f"{pair[1]}: {e}")
+            m = pair[0]
+            shown = "date; cat /proc/uptime /lab/n /lab/stopped /lab/calls; ls -l --full-time /var/lib/vas/takeback; systemctl show vas-takeback.timer vas-takeback.service; journalctl --no-pager -o short-precise -n 80 -u vas-takeback.timer -u vas-takeback.service"
+            try:
+                print(f"--- {pair[1]} on {m.name} failed: {e}\n{m.run(shown, check=False, timeout=60)}", flush=True)
+            except Exception as again:  # noqa: BLE001
+                print(f"--- {pair[1]} on {m.name} failed: {e}, and it says nothing: {again}", flush=True)
     lab.each(work, list(zip(tested, KINDS)))
     for name, total, _ in sorted(results, key=lambda r: -r[1])[:12]:
         print(f"{total:6.1f} s  {name}")
