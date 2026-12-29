@@ -73,7 +73,9 @@ fn pod(command: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, st
     for n in 2..255 {
         if std.sys.Fs.exists("$SPACE/$n") ?? true { continue }
         std.sys.write_text("$SPACE/$n", id) catch { std.sys.IoError { .. } => fail Bad { why: "no address file" } }
-        let name = std.path.normalize("/$space").split("/").get_cloned(3) ?? ""
+        // `ip -n` wants the name of a network namespace, and Kubernetes gives its path.
+        let parts = space.split("/")
+        let name = parts.get_cloned(parts.len() - 1) ?? ""
         let address = "${given.range}.$n"
         let _ = call("ip", ["link", "add", "pf$n", "mtu", "1420", "type", "veth", "peer", "name", link.clone(), "mtu", "1420", "netns", name.clone()])?
         let _ = call("ip", ["link", "set", "pf$n", "master", "proof0", "up"])?
