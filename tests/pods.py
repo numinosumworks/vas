@@ -55,12 +55,12 @@ def test(lab):
     m.run("seq 200 | xargs -P 20 -I N /root/call.sh DEL N", timeout=300)
     nothing_left("after 200 pods")
 
-    # Each call gets between 1 and 40 thousandths of a second to live.
-    m.run("seq 200 | xargs -P 10 -I N sh -c '/root/call.sh ADD N $(printf 0.%03d $((N % 40 + 1)))'", check=False, timeout=300)
+    # Each call gets between 2 and 400 thousandths of a second to live, so it stops at another moment.
+    m.run("seq 200 | xargs -P 10 -I N sh -c '/root/call.sh ADD N $(printf 0.%03d $((N * 2)))'", check=False, timeout=300)
     stopped = 200 - int(m.run("grep -l '\"ips\"' /root/out-ADD-* | wc -l"))
     real = addresses()
-    if len(set(real)) != len(real) or stopped < 20:
-        raise Failed(f"an address was given twice, or too few calls were stopped: {stopped}")
+    if len(set(real)) != len(real) or not 20 <= stopped <= 180:
+        raise Failed(f"an address was given twice, or the calls did not stop at different moments: {stopped} of 200")
     m.run("seq 200 | xargs -P 20 -I N /root/call.sh DEL N", timeout=300)
     nothing_left("after calls that were stopped by force")
     say(f"PASS {stopped} of 200 calls were stopped by force. No address was given twice, and nothing is left over")
@@ -79,6 +79,8 @@ def test(lab):
     def pod_addresses():
         """The addresses that Kubernetes knows, without pods that use the network of the machine."""
         return {p["status"]["podIP"] for p in m.get("pods -A")["items"] if p["status"].get("podIP") and not p["spec"].get("hostNetwork") and p["status"]["phase"] == "Running"}
+    # Kubernetes refuses pods until it has made this account, a moment after the node is ready.
+    until("the default account exists", lambda: m.get("serviceaccount default"), 60)
     m.kubectl("apply -f -", input=json.dumps({"apiVersion": "v1", "kind": "List", "items": [pod("one", ports=[{"containerPort": 8080, "hostPort": 8088}]), pod("two")]}))
     m.kubectl("wait --for=condition=Ready pod one two --timeout=120s", timeout=150)
     one = m.get("pod one")["status"]["podIP"]

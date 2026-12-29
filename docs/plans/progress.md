@@ -12,8 +12,8 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
 | 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
 | 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) of `tests/takeback.py` failed: two mistakes in Vas and two in the test, all repaired. A new run has to show it | busy |
-| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). Code and quick tests are there, the test with 1,000 pods has not passed yet | busy |
-| 4 | Several machines | open |
+| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). 200 calls at once and calls stopped by force passed in the [first run](https://github.com/numinosumworks/vas/actions/runs/52549350728) of `tests/pods.py`. The part with 1,000 pods has not run yet, because the test asked Kubernetes too early | busy |
+| 4 | Several machines, [plan](step-4-several-machines.md) | open |
 | 5 | Home addresses | open |
 | 6 | Agent interface | open |
 | 7 | Install, switch, upgrade, rollback, uninstall | open |
