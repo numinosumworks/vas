@@ -3,7 +3,7 @@ name: power
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/homes.blood, tools/lab.py, src/holding.blood, tests/power.py, .github/workflows/power.yml]
+    paths: [src/homes.blood, tools/cluster.py, tools/lab.py, src/holding.blood, tests/power.py, .github/workflows/power.yml]
 
 permissions:
   contents: read

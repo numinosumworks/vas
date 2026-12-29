@@ -3,7 +3,7 @@ name: official
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [tests/official.py, .github/workflows/official.yml]
+    paths: [tools/cluster.py, tools/lab.py, tests/official.py, .github/workflows/official.yml]
 
 permissions:
   contents: read
