@@ -55,8 +55,9 @@ def test(lab):
     m.run("seq 200 | xargs -P 20 -I N /root/call.sh DEL N", timeout=300)
     nothing_left("after 200 pods")
 
-    # Each call gets between 2 and 400 thousandths of a second to live, so it stops at another moment.
-    m.run("seq 200 | xargs -P 10 -I N sh -c '/root/call.sh ADD N $(printf 0.%03d $((N * 2)))'", check=False, timeout=300)
+    # Each call gets up to 0.4 seconds to live, so it stops at another moment. Most moments are early,
+    # because a fast machine finishes a call within 0.03 seconds.
+    m.run("seq 200 | xargs -P 10 -I N sh -c '/root/call.sh ADD N $(printf 0.%06d $((N * N * 10)))'", check=False, timeout=300)
     stopped = 200 - int(m.run("grep -l '\"ips\"' /root/out-ADD-* | wc -l"))
     real = addresses()
     if len(set(real)) != len(real) or not 20 <= stopped <= 180:
