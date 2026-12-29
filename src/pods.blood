@@ -26,7 +26,14 @@ struct Asked { cniVersion: str = "", @std.Json(rename: "cni.dev/valid-attachment
 @derive(std.Json)
 struct PodDevice { name: str, sandbox: str }
 @derive(std.Json)
-struct PodAddress { address: str, gateway: str, interface: u64 }
+struct PodAddress {
+    /// Versions before 1.0.0 want to know that this is IPv4.
+    @std.Json(omit_empty)
+    version: str,
+    address: str,
+    gateway: str,
+    interface: u64,
+}
 @derive(std.Json)
 struct PodRoute { dst: str }
 @derive(std.Json)
@@ -130,6 +137,10 @@ pub fn holders() -> Vec<(str, Holder)> needs { std.sys.Fs } fails { Refused } {
     found
 }
 
+/// Seconds since this machine started. Unlike the time of day this never jumps, and `/run` is empty
+/// after a start.
+fn seconds_up() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000_000).to_i64() }
+
 /// Chooses an address and writes down who has it. The search begins after the last one that was given.
 fn take_address(range: Range, id: str, ifname: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let lock = pods_lock()?
@@ -143,7 +154,7 @@ fn take_address(range: Range, id: str, ifname: str) -> str needs { std.sys.Fs, s
     for step in 0..many {
         let address = range.at(2 + (start + step) % many)
         if used.any({ u => u.0 == address }) { continue }
-        let holder = Holder { id: id.clone(), ifname: ifname.clone(), device: device_of(id, ifname), time: now_seconds() }
+        let holder = Holder { id: id.clone(), ifname: ifname.clone(), device: device_of(id, ifname), time: seconds_up() }
         try {
             std.sys.write_text("$PODS/$address", std.json.encode(holder))?
             std.sys.write_text(LAST_GIVEN, address)?
@@ -179,7 +190,7 @@ fn connect_pod(c: Call, version: str) -> str needs { std.sys.Fs, std.sys.Process
     std.json.encode(Connected {
         cniVersion: version.clone(),
         interfaces: [PodDevice { name: device, sandbox: "" }, PodDevice { name: c.device.clone(), sandbox: c.netns.clone() }],
-        ips: [PodAddress { address: "$address/${range.bits}", gateway, interface: 1 }],
+        ips: [PodAddress { version: if version.starts_with("0.") { "4" } else { "" }, address: "$address/${range.bits}", gateway, interface: 1 }],
         routes: [PodRoute { dst: "0.0.0.0/0" }],
     })
 }
@@ -199,19 +210,23 @@ fn check_pod(c: Call) needs { std.sys.Fs, std.sys.Process } fails { Refused, Pod
     let space = namespace_of(c.netns)?
     for (address, h) in holders()? {
         if h.id != c.id || h.ifname != c.device { continue }
-        let said = run("ip", ["-n", space, "-4", "-o", "addr", "show", "dev", c.device.clone()])?
+        let said = run("ip", ["-n", space.clone(), "-4", "-o", "addr", "show", "dev", c.device.clone()])?
         if !said.contains(" $address/") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod does not have its address $address" } }
+        if !run("ip", ["-n", space, "-4", "route", "show", "default"])?.contains("default via ") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod has no route out" } }
+        if !run("ip", ["-o", "link", "show", "dev", h.device.clone()])?.contains(" master $BRIDGE ") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod is not connected to the bridge" } }
         return
     }
     fail Refused { code: "SYSTEM_FAILED", cause: "this pod has no address from Vas" }
 }
 
-/// Removes every pod that Kubernetes does not name.
+/// Removes every pod that Kubernetes does not name. One that cannot be removed does not stop the others.
 fn keep_only(valid: Vec<Attachment>) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let wrong: Option<Refused> = .None
     for (address, h) in holders()? {
         if valid.any({ v => v.containerID == h.id && v.ifname == h.ifname }) { continue }
-        if h.id == "" { remove_file("$PODS/$address")? } else { disconnect_pod(h.id, h.ifname)? }
+        try { if h.id == "" { remove_file("$PODS/$address")? } else { disconnect_pod(h.id, h.ifname)? } } catch { Refused { code, cause } => wrong = .Some(Refused { code, cause }) }
     }
+    if wrong is .Some(r) { fail Refused { code: r.code.clone(), cause: r.cause.clone() } }
 }
 
 /// Frees the addresses whose device is gone. `devices` are the devices that this machine has.
@@ -220,7 +235,7 @@ fn free_left_over(devices: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clo
     defer lock.release()
     let freed: Vec<str> = []
     for (address, h) in holders()? {
-        let age = now_seconds() - h.time
+        let age = seconds_up() - h.time
         if devices.contains(h.device) || (age >= 0 && age < YOUNG_SECONDS) { continue }
         remove_file("$PODS/$address")?
         freed.push(address.clone())

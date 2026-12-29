@@ -1,5 +1,20 @@
 namespace vas
 
+// Who may hold a home address, see docs/adr/0007-promises-between-machines.md. The model
+// below checks these rules on every order of events. They move to the program in step 5.
+
+/// A holder that cannot renew its lease keeps the address only with the promises of more than half
+/// of the machines, its own included.
+fn enough_to_keep(promises: u64, machines: u64) -> bool { promises * 2 > machines }
+
+/// A machine that takes over needs the promises of at least half, its own included. Together with
+/// the rule above, one machine would always have to promise the address to both.
+fn enough_to_take(promises: u64, machines: u64) -> bool { promises > 0 && promises * 2 >= machines }
+
+/// Whether a machine can promise an address to `asks`. `to` is who has its promise now, and `left`
+/// how long that promise still lasts.
+fn may_promise(to: u64, left: u64, asks: u64) -> bool { left == 0 || to == asks }
+
 const NOBODY: u8 = 9u8
 
 /// One address and up to three machines. Time goes in steps, and each number is how many steps

@@ -68,7 +68,6 @@ fn device_commands(p: Present, name: str, kind: str, address: str) -> Vec<Vec<st
     let commands: Vec<Vec<str>> = []
     let there = p.has_device(name, kind)
     if !there {
-        if p.links.any({ l => l.ifname == name }) { commands.push(["ip", "link", "del", name.clone()]) }
         commands.push(["ip", "link", "add", name.clone(), "mtu", MTU, "type", kind.clone()])
     }
     let addresses = if there { p.fixed_addresses(name) } else { [] }
@@ -141,7 +140,8 @@ fn saved_ip(p: Present) -> str {
     let text = ""
     for (name, kind) in [(BRIDGE, "bridge"), (TUNNEL, "wireguard")] {
         if !p.has_device(name, kind) {
-            text.push("link del $name\n")
+            // A device of somebody else with this name stays.
+            if !p.links.any({ l => l.ifname == name }) { text.push("link del $name\n") }
             continue
         }
         text.push("link add $name type $kind\n")
@@ -163,6 +163,15 @@ fn saved_ip(p: Present) -> str {
     text
 }
 
+/// Refuses names of devices that somebody else uses. `is_ours` says that Vas made devices here before.
+fn refuse_foreign_device(p: Present, is_ours: bool) fails { Refused } {
+    for (name, kind) in [(BRIDGE, "bridge"), (TUNNEL, "wireguard")] {
+        if p.links.any({ l => l.ifname == name && (l.linkinfo.info_kind != kind || !is_ours) }) {
+            fail Refused { code: "BAD_INPUT", cause: "there is already a device $name that Vas did not make. Give it another name first" }
+        }
+    }
+}
+
 /// Refuses a range for pods that something else on this machine already uses.
 fn refuse_used_range(p: Present, w: Wanted) fails { Refused } {
     let .Some(cluster) = parse_range(w.cluster) else { return }
@@ -175,6 +184,9 @@ fn refuse_used_range(p: Present, w: Wanted) fails { Refused } {
     }
     for r in p.routes {
         if r.dev == BRIDGE || r.dev == TUNNEL { continue }
+        // `ip` writes a route to one address without a size.
+        let single = parse_address(r.dst)
+        if single is .Some(one) && cluster.has(one) { fail Refused { code: "BAD_INPUT", cause: "a route over ${r.dev} already leads to an address of the pods" } }
         let .Some(range) = parse_range(r.dst) else { continue }
         if cluster.meets(range) { fail Refused { code: "BAD_INPUT", cause: "a route over ${r.dev} already uses the range of the pods" } }
     }

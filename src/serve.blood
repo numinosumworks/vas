@@ -14,6 +14,9 @@ const CHANGE_SECONDS: u64 = 300
 const ROUND_MS: i64 = 5000
 
 @derive(std.Json)
+struct Taken { text: str, time: i64 }
+
+@derive(std.Json)
 struct State { v: u64 = 1, changed: Vec<str> = [], faults: Vec<Fault> = [] }
 
 fn saved_wanted() -> Option<Wanted> needs { std.sys.Fs } {
@@ -43,7 +46,8 @@ fn share_key(me: str, keys: str) needs { Cluster, std.sys.Process } fails { Refu
 /// Makes the network that the cluster asks for. Only one machine at a time does this.
 fn change_to(w: Wanted, me: str) -> Vec<str> needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
     let text = std.json.encode(w)
-    if (std.sys.Fs.read_text(TAKEN) ?? "") == text { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "this change broke a connection and was undone. Vas does not try it again by itself" } }
+    let taken = std.json.decode<Taken>(std.sys.Fs.read_text(TAKEN) ?? "") ?? Taken { text: "", time: 0 }
+    if taken.text == text && now_seconds() - taken.time < DAY { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "this change broke a connection and was undone. Vas does not try it again by itself" } }
     if !take_lease("/run/vas", "vas-change", me, CHANGE_SECONDS)? { fail not_ready("another machine changes its network now") }
     let done = try apply(w)
     // The lease ends by itself when the cluster does not answer now.
@@ -51,7 +55,7 @@ fn change_to(w: Wanted, me: str) -> Vec<str> needs { Cluster, std.sys.Fs, std.sy
     let changed = match done {
         .Ok(kinds) => kinds,
         .Err(Refused { code, cause }) => {
-            if code == "CHANGE_TAKEN_BACK" { write_private(TAKEN, text)? }
+            if code == "CHANGE_TAKEN_BACK" { write_private(TAKEN, std.json.encode(Taken { text, time: now_seconds() }))? }
             fail Refused { code, cause }
         }
     }

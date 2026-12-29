@@ -13,7 +13,7 @@
 - **A failed check** starts the way back at once, without waiting for the timer.
 - **Vas starts and finds `armed`:** its last change was not finished, so it starts the way back first.
 - **Taking back touches only what Vas owns.** The table is replaced as a whole, because only Vas writes in it. Permanent addresses on `vas0` are put back. Home addresses there have a lifetime and are left alone.
-- **Checks** compare with the state before the change, so something that was already broken does not stop a repair: the router with `arping` and with a connection, other machines with a connection, and the way of the system to each of them. The other machines look at the way in for SSH from step 4 on.
+- **Checks** compare with the state before the change, so something that was already broken does not stop a repair: the router with `arping` and with a connection, other machines with a connection, and the way of the system to each of them. After the review, the pods of the machine and the tunnel to each other machine are checked too, and when nothing answers before a change, the change is not made. The other machines do not look at the way in for SSH yet.
 - **Connecting a pod is not a change of this kind.** It adds one cable to the bridge and touches nothing that the machine itself uses. A timer of two minutes for each pod would stop the cluster.
 
 ## Tasks
@@ -27,7 +27,7 @@
 
 ## How the test makes a change go wrong
 
-The product has no switch for tests. The test puts its own `ip`, `nft`, `wg` and `systemctl` first in the path of Vas. They count the calls and pass them on. At a chosen call they stop Vas by force, or they also cut off the machine. The way back uses full paths, so the test programs never touch it.
+The product has no switch for tests. The test puts its own `ip`, `nft`, `wg` and `systemctl` first in the path of Vas. They count the calls and pass them on. At a chosen call they stop Vas by force, or they also cut off the machine. The way back is started by systemd, which does not look in the folder of the test programs.
 
 ## End check
 

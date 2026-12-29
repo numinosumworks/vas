@@ -2,6 +2,8 @@ namespace vas
 
 /// What the network of this machine must look like. A machine can build it without the control server.
 const WANTED: str = "/var/lib/vas/wanted.json"
+/// This file says that the devices with the names of Vas are its own.
+const MADE: str = "/var/lib/vas/made"
 const CHANGING: str = "/run/vas/changing"
 
 /// The rules that Vas asked for, and what `nft` made of them. `nft` writes rules in its own way, so
@@ -16,6 +18,13 @@ fn own_key() -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
     (std.sys.Fs.read_text(path) catch { _ => fail Refused { code: "SYSTEM_FAILED", cause: "$path cannot be read" } }).trim().clone()
 }
 
+fn all_ways(p: Present, w: Wanted) -> Vec<Way> needs { std.sys.Fs } {
+    let ways = ways_of(p, w)
+    // Without a way outside the pods nothing is changed at all.
+    if !ways.is_empty() { for one in pod_ways() { ways.push(one.clone()) } }
+    ways
+}
+
 /// Makes the network of this machine as `w` says. Returns the kinds that were changed.
 fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
     check_wanted(w)?
@@ -23,6 +32,9 @@ fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clo
     defer lock.release()
     finish_left_over()?
     refuse_used_range(look()?, w)?
+    refuse_foreign_device(look()?, there(MADE))?
+    // Written before the first device is made, so that Vas knows its own devices also after a crash.
+    if !there(MADE) { write_private(MADE, "")? }
     let changed: Vec<str> = []
 
     let now = look()?
@@ -30,7 +42,7 @@ fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clo
     let known = std.json.decode<KnownTable>(std.sys.Fs.read_text("$DATA/table.json") ?? "") ?? KnownTable { text: "", listed: "" }
     if now.table == "" || known.text != text || known.listed != now.table {
         write_private("$DATA/table", text)?
-        make_change(Change { kind: "firewall table", commands: [["nft", "-f", "$DATA/table"]] }, now, ways_of(now, w))?
+        make_change(Change { kind: "firewall table", commands: [["nft", "-f", "$DATA/table"]], content: text.clone() }, now, all_ways(now, w))?
         write_private("$DATA/table.json", std.json.encode(KnownTable { text, listed: look()?.table }))?
         changed.push("firewall table")
     }
@@ -38,7 +50,7 @@ fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clo
     let now = look()?
     let commands = bridge_commands(now, w)
     if !commands.is_empty() {
-        make_change(Change { kind: "bridge", commands }, now, ways_of(now, w))?
+        make_change(Change { kind: "bridge", commands }, now, all_ways(now, w))?
         changed.push("bridge")
     }
 
@@ -48,14 +60,14 @@ fn apply(w: Wanted) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clo
     if !commands.is_empty() || !same_tunnel(now.tunnel, settings) {
         write_private("$DATA/tunnel", settings)?
         commands.push(["wg", "syncconf", TUNNEL, "$DATA/tunnel"])
-        make_change(Change { kind: "tunnel", commands }, now, ways_of(now, w))?
+        make_change(Change { kind: "tunnel", commands, content: tunnel_text(w, "") }, now, all_ways(now, w))?
         changed.push("tunnel")
     }
 
     let now = look()?
     let commands = route_commands(now, w)
     if !commands.is_empty() {
-        make_change(Change { kind: "routes", commands }, now, ways_of(now, w))?
+        make_change(Change { kind: "routes", commands }, now, all_ways(now, w))?
         changed.push("routes")
     }
     let devices = look()?.links.map { l => l.ifname.clone() }

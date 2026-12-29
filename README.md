@@ -10,7 +10,7 @@
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: planned.** The [design](docs/design.md) is approved, and there is no code yet. It works with k3s first and with [Rubedo](https://github.com/numinosumworks/rubedo) later. The other projects are built first.
+> **Status: planned.** The [design](docs/design.md) is approved, and the first version is being built. Do not use it yet. It works with k3s first and with [Rubedo](https://github.com/numinosumworks/rubedo) later. The other projects are built first.
 
 ## What it will do
 

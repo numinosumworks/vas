@@ -9,6 +9,8 @@ const HISTORY: str = "/var/lib/vas/takeback/history"
 const UNITS: str = "/etc/systemd/system"
 const SECOND: i64 = 1_000_000_000
 const HOUR: i64 = 3600
+/// How long a change that cut this machine off is not tried again.
+const DAY: i64 = 86_400
 const CHECK_SECONDS: u64 = 20
 
 // Only standard programs and saved files, so this works when Vas is broken or gone. It also runs at
@@ -41,7 +43,12 @@ AccuracySec=1
 """
 
 /// One change to the network of this machine.
-pub struct Change { kind: str, commands: Vec<Vec<str>> }
+pub struct Change {
+    kind: str,
+    commands: Vec<Vec<str>>,
+    /// What is in the files that the commands read, without a private key.
+    content: str = "",
+}
 
 @derive(std.Json)
 struct Armed { id: str, kind: str, time: i64 }
@@ -52,7 +59,13 @@ struct Earlier { id: str, kind: str, time: i64, cut: bool }
 
 /// A way that must still work after a change: an address, and the device that leads to it.
 @derive(std.Eq)
-pub struct Way { name: str, address: str, device: str }
+pub struct Way {
+    name: str,
+    address: str,
+    device: str,
+    /// Ports to try. The first one that answers counts.
+    ports: Vec<u16> = [22, 53, 80, 443, 6443, 10250],
+}
 
 /// Finds out who answers on the home network.
 pub service Home default Home.Real {
@@ -60,7 +73,7 @@ pub service Home default Home.Real {
 }
 
 /// The same change has the same mark.
-fn Change.id(c: Change) -> str { sha256_hex(std.json.encode(c.commands))[..16].clone() }
+fn Change.id(c: Change) -> str { sha256_hex("${std.json.encode(c.commands)}${c.content}")[..16].clone() }
 
 fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / SECOND }
 
@@ -109,23 +122,30 @@ fn read_history() -> Vec<Earlier> needs { std.sys.Fs } {
 
 fn remember_taken_back(id: str, kind: str, cut: bool) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let now = now_seconds()
-    let kept = read_history().filter { e => e.cut || now - e.time < HOUR }
+    let kept = read_history().filter { e => now - e.time < if e.cut { DAY } else { HOUR } }
     kept.push(Earlier { id: id.clone(), kind: kind.clone(), time: now, cut })
     let from = if kept.len() > 20 { kept.len() - 20 } else { 0 }
     write_private(HISTORY, std.json.encode(kept.slice(from, kept.len())))?
 }
 
-/// Refuses a change that already cut something off, or that failed three times in an hour.
+/// Refuses a change that cut this machine off in the last day, or that failed three times in an hour.
 fn refuse_repeated(c: Change) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let now = now_seconds()
     let same = read_history().filter { e => e.id == c.id() }
-    if same.any({ e => e.cut }) { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the same change to the ${c.kind} cut something off before, so it is not tried again" } }
+    if same.any({ e => e.cut && now - e.time < DAY }) { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the same change to the ${c.kind} cut something off before, so it is not tried again" } }
     if same.filter({ e => now - e.time < HOUR }).len() >= 3 { fail Refused { code: "REPAIR_STOPPED", cause: "a change to the ${c.kind} was not finished three times in an hour" } }
 }
 
 /// Starts the way back now. When systemd refuses that, the timer stays and does it later.
 fn take_back(id: str, kind: str, cut: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let ran_already = there(TAKEN_BACK) || !there(ARMED) || is_going_back()
+    // This also waits for a way back that already runs.
     let _ = run("systemctl", ["start", "vas-takeback.service"])?
+    if ran_already {
+        // Vas can have made a command after it. The way back does nothing without this file.
+        write_private(ARMED, std.json.encode(Armed { id: id.clone(), kind: kind.clone(), time: now_seconds() }))?
+        let _ = run("systemctl", ["start", "vas-takeback.service"])?
+    }
     let _ = run("systemctl", ["stop", "vas-takeback.timer"])?
     remove_file(TAKEN_BACK)?
     remember_taken_back(id, kind, cut)?
@@ -146,11 +166,14 @@ fn make_change(c: Change, now: Present, ways: Vec<Way>) needs { std.sys.Fs, std.
     if ways.is_empty() { fail Refused { code: "NOT_READY", cause: "nothing was changed, because this machine has no address on a home network and nothing could be checked afterwards" } }
     prepare_way_back()?
     let before = Home.answering(ways)
+    if before.is_empty() { fail Refused { code: "NOT_READY", cause: "nothing was changed, because nothing answers now and nothing could be checked afterwards" } }
     write_private("$BACK/nft", saved_table(now.table))?
     write_private("$BACK/ip", saved_ip(now))?
     write_private("$BACK/wg", now.tunnel)?
     write_private(ARMED, std.json.encode(Armed { id: c.id(), kind: c.kind.clone(), time: now_seconds() }))?
     try {
+        // A timer that ended but was not stopped still counts as active, and starting it does nothing.
+        if run("systemctl", ["show", "--property=SubState", "--value", "vas-takeback.timer"])?.trim() == "elapsed" { let _ = run("systemctl", ["stop", "vas-takeback.timer"])? }
         let _ = run("systemctl", ["start", "vas-takeback.timer"])?
         let _ = run("systemctl", ["is-active", "vas-takeback.timer"])?
     } catch {
@@ -161,24 +184,37 @@ fn make_change(c: Change, now: Present, ways: Vec<Way>) needs { std.sys.Fs, std.
         }
     }
     let failed = try {
-        for words in c.commands { let _ = run(words[0], words.slice(1, words.len()))? }
+        for words in c.commands {
+            if there(TAKEN_BACK) { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "it took longer than two minutes" } }
+            let _ = run(words[0], words.slice(1, words.len()))?
+        }
         ""
     } catch { Refused { cause, .. } => cause }
-    let missing = if failed == "" { missing_after(before, ways) } else { [] }
+    let missing = if failed == "" { missing_after(before, asked_again(ways, before)) } else { [] }
     if failed != "" || !missing.is_empty() {
         let why = if failed != "" { failed } else { "no answer any more from ${std.text.join(missing, ", ")}" }
         // Another machine can also go away by itself during a change. That does not forbid the change.
         let cut = missing.any { name => name.starts_with(ROUTER) || name.starts_with("SSH on ") }
         let went = try { take_back(c.id(), c.kind, cut)?
-            "It was taken back"
+            if is_restored(now) { "It was taken back" } else { "It was taken back, but the network is not completely as before" }
         } catch { Refused { .. } => "The timer takes it back within two minutes" }
         fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the change to the ${c.kind} did not work: $why. $went" }
     }
     let _ = run("systemctl", ["stop", "vas-takeback.timer"])?
     // The timer can have ended in the last moment. Then the change is gone, also when all is well.
-    if there(TAKEN_BACK) || is_going_back() { return finish_late(c)? }
+    // The order matters: the way back first stops running and then this file is there.
+    if is_going_back() || there(TAKEN_BACK) { return finish_late(c)? }
     remove_file(ARMED)?
 }
+
+/// Whether the devices, addresses, routes and rules of Vas are as they were. Pods come and go
+/// meanwhile, so their devices do not count.
+fn is_restored(before: Present) -> bool needs { std.sys.Process } {
+    let now = look() catch { Refused { .. } => return false }
+    own_lines(now) == own_lines(before) && now.table == before.table
+}
+
+fn own_lines(p: Present) -> Vec<str> { saved_ip(p).lines().filter { l => !l.contains(" master ") } }
 
 /// Whether systemd is just putting the network back.
 fn is_going_back() -> bool needs { std.sys.Process } {
@@ -189,6 +225,18 @@ fn is_going_back() -> bool needs { std.sys.Process } {
 fn finish_late(c: Change) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
     take_back(c.id(), c.kind, false)?
     fail Refused { code: "CHANGE_TAKEN_BACK", cause: "the change to the ${c.kind} took longer than two minutes and was taken back" }
+}
+
+/// The ways that answered before, each with only the port that answered. Another port can start or
+/// stop to answer by itself.
+fn asked_again(ways: Vec<Way>, before: Vec<str>) -> Vec<Way> {
+    let again: Vec<Way> = []
+    for w in ways {
+        let ports: Vec<u16> = []
+        for p in w.ports { if before.contains("${w.name}, port $p") { ports.push(p) } }
+        if before.contains(w.name) || !ports.is_empty() { again.push(Way { name: w.name.clone(), address: w.address.clone(), device: w.device.clone(), ports }) }
+    }
+    again
 }
 
 /// What answered before and does not answer now. New connections need a moment, so it tries for some time.

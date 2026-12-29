@@ -29,7 +29,7 @@ def test(lab):
     m.run("for p in loopback portmap; do ln -s /var/lib/rancher/k3s/data/cni/$p /opt/cni/bin/$p; done")
 
     def files():
-        return m.run("ls /run/vas/pods", check=False).split()
+        return m.run("ls /run/vas/pods").split()
 
     def devices():
         return [w for w in m.run("ls /sys/class/net").split() if w.startswith("vas") and w not in ("vas0", "vas-wg")]

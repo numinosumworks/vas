@@ -1,7 +1,8 @@
 namespace vas
 
-/// Ports on which a machine or a router often listens. A refused connection is also an answer.
-const KNOWN_PORTS: [u16; 6] = [22, 53, 80, 443, 6443, 10250]
+/// How many pods are asked after a change.
+const PODS_ASKED: u64 = 5
+const THE_PODS: str = "the pods"
 
 /// Whether a connection to this address gets any answer, also a refusal.
 fn answers_connection(address: str, port: u16) -> bool needs { std.sys.Net } {
@@ -52,7 +53,8 @@ fn own_beside(p: Present, other: str) -> Option<OwnAddress> {
     .None
 }
 
-/// Everything that must still work after a change: the router, the way in, and the other machines.
+/// Everything outside the pods that must still work after a change: the router, the way in, the other
+/// machines, and the tunnel to each of them.
 fn ways_of(p: Present, w: Wanted) -> Vec<Way> {
     let ways: Vec<Way> = []
     let inside: Vec<str> = []
@@ -65,9 +67,20 @@ fn ways_of(p: Present, w: Wanted) -> Vec<Way> {
             if !inside.contains(own.address) { inside.push(own.address.clone()) }
             ways.push(Way { name: o.name.clone(), address: o.address.clone(), device: own.device.clone() })
         }
+        if p.has_device(TUNNEL, "wireguard") && parse_range(o.range) is .Some(range) { ways.push(Way { name: "the tunnel to ${o.name}", address: range.at(1), device: TUNNEL }) }
     }
     if inside.is_empty() { for own in own_addresses(p) { inside.push(own.address.clone()) } }
     for address in inside { ways.push(Way { name: "SSH on $address", address: address.clone(), device: "" }) }
+    ways
+}
+
+/// Some pods of this machine, which must still answer. Any of them is enough, because a pod can also
+/// end by itself.
+fn pod_ways() -> Vec<Way> needs { std.sys.Fs } {
+    let ways: Vec<Way> = []
+    for (address, h) in holders() ?? [] {
+        if h.device != "" && ways.len() < PODS_ASKED { ways.push(Way { name: THE_PODS, address: address.clone(), device: BRIDGE, ports: [] }) }
+    }
     ways
 }
 
@@ -80,10 +93,12 @@ pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net } {
                 if answers_connection(w.address, 22) { found.push(w.name.clone()) }
                 continue
             }
+            if w.name == THE_PODS && found.contains(w.name) { continue }
             // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
+            // A tunnel has no such answers, so there only a connection counts.
             let way = run("ip", ["-4", "route", "get", w.address.clone()]) ?? ""
-            if way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
-            for port in KNOWN_PORTS {
+            if w.device != TUNNEL && way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
+            for port in w.ports {
                 if answers_connection(w.address, port) {
                     found.push("${w.name}, port $port")
                     break

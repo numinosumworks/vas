@@ -3,7 +3,7 @@ name: takeback
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/apply.blood, src/home.blood, src/linux.blood, src/network.blood, src/takeback.blood, tests/takeback.py, .github/workflows/takeback.yml]
+    paths: [src/apply.blood, src/home.blood, src/linux.blood, src/network.blood, src/takeback.blood, src/wanted.blood, tests/takeback.py, tools/lab.py, .github/workflows/takeback.yml]
 
 permissions:
   contents: read

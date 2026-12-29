@@ -10,3 +10,4 @@ The important choices in this project, and why they were made. How and when to w
 | [0004](0004-always-encrypt-between-machines.md) | Always encrypt between machines | Accepted |
 | [0005](0005-a-lease-for-each-home-address.md) | A lease for each home address | Accepted |
 | [0006](0006-no-rules-between-pods-yet.md) | No rules between pods in the first version | Accepted |
+| [0007](0007-promises-between-machines.md) | Promises between machines when the control server is gone | Proposed |

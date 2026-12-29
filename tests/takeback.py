@@ -91,6 +91,16 @@ def test(lab):
     def wanted(m, others):
         m.write("/var/lib/vas/wanted.json", json.dumps({"v": 1, "range": f"10.42.{m.number}.0/24", "cluster": "10.42.0.0/16", "others": others}), "0600")
 
+    def connect_pod(m):
+        """A pod as Kubernetes makes one. It must stay connected, whatever happens to the changes."""
+        call = "CNI_COMMAND=ADD CNI_CONTAINERID=pod CNI_NETNS=/run/netns/pod CNI_IFNAME=eth0 CNI_PATH=/opt/cni/bin /usr/local/bin/vas"
+        said = json.loads(m.run(f"ip netns add pod && echo '{{\"cniVersion\":\"1.1.0\",\"name\":\"vas\",\"type\":\"vas\"}}' | {call}"))
+        m.pod = said["ips"][0]["address"].split("/")[0]
+        pod_answers(m, "it was connected")
+
+    def pod_answers(m, when):
+        until(f"{m.name}: the pod answers after {when}", lambda: m.run(f"ping -c 1 -W 1 {m.pod}"), 30, 0.5)
+
     def waiting(m):
         states = m.run("systemctl show --property=ActiveState --value vas-takeback.timer vas-takeback.service", check=False).split()
         return any(s in ("active", "activating") for s in states)
@@ -105,10 +115,14 @@ def test(lab):
         until(f"{name}: the way back has ended", lambda: "armed" not in m.run(f"ls {BACK}") or not waiting(m), LIMIT, 1)
         if before is not None and picture(m) != before:
             raise Failed(f"{name}: the network is not as before\n--- before\n{before}\n--- now\n{picture(m)}")
+        if not m.restarted:
+            pod_answers(m, name)
         results.append((name, total, took))
 
     def one_kind(m, kind):
         spoil, last, how = KINDS[kind]
+        m.restarted = False
+        connect_pod(m)
         plan(m)
         m.run(spoil)
         said = apply(m)
@@ -162,12 +176,15 @@ def test(lab):
         apply(m)
         start = time.monotonic()
         m.kill()
+        # The namespace of the pod is gone after a restart, as every pod is.
+        m.restarted = True
         m.start()
         until(f"{m.name} is up", m.is_up, LIMIT, 1)
         outcome(m, f"{kind}, loses power", None, start)
         if "taken-back" not in m.run(f"ls {BACK}"):
             raise Failed(f"{kind}: the way back did not run after the restart")
         good(m)
+        connect_pod(m)
         say(f"PASS {kind}: {len(moments)} moments")
 
     keys = lab.each(prepare)
@@ -190,11 +207,16 @@ def test(lab):
     plan(m, cut=last, how=how, after=last)
     apply(m)
     m.run("nft add rule inet owner own tcp dport 9998 drop")
+    device = m.run(f"ip -o -4 addr show | grep 'inet {m.address}/'").split()[1]
+    m.run(f"ip addr add 192.168.77.201/32 dev {device} && ip route add 198.51.100.0/24 dev {device}")
     until("the timer has ended", lambda: "armed" not in m.run(f"ls {BACK}"), LIMIT, 1)
     if "9998" not in m.run("nft list table inet owner") or "9999" not in m.run("nft list table inet owner"):
         raise Failed("a rule of the owner is gone")
+    if "192.168.77.201/32" not in m.run("ip addr") or "198.51.100.0/24" not in m.run("ip route"):
+        raise Failed("an address or a route of the owner is gone")
+    m.run(f"ip addr del 192.168.77.201/32 dev {device} && ip route del 198.51.100.0/24 dev {device}")
     good(m)
-    say("PASS a rule that the owner added in the meantime is still there")
+    say("PASS a rule, an address and a route that the owner added in the meantime are still there")
 
     # With threads, one failure must not hide the others.
     failures = []

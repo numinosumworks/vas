@@ -7,7 +7,10 @@ layer FakeLinux(broken: Vec<str>): std.sys.Process needs { std.sys.Fs } {
         for a in cmd.args { words.push(a.clone()) }
         let line = std.text.join(words, " ")
         std.sys.write_text("/calls", "${std.sys.Fs.read_text("/calls") ?? ""}$line\n")?
-        let works = !broken.any({ b => line.contains(b) })
+        // As in systemd, the timer is active only between its start and its stop.
+        let timer = (std.sys.Fs.read_text("/calls") ?? "").lines().filter { c => c == "systemctl start vas-takeback.timer" || c == "systemctl stop vas-takeback.timer" }
+        let is_off = line == "systemctl is-active vas-takeback.timer" && (timer.is_empty() || timer[timer.len() - 1].contains("stop"))
+        let works = !is_off && !broken.any({ b => line.contains(b) })
         // What systemd does when the way back is started.
         if works && line == "systemctl start vas-takeback.service" && std.sys.Fs.exists(ARMED)? { std.sys.Fs.rename(ARMED, TAKEN_BACK)? }
         let said = if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback.timer" { "active\n" } else { "" }
@@ -79,7 +82,36 @@ test "a change that cuts something off is taken back at once, and names what is 
 }
 
 test "something that did not answer before does not stop a repair" {
-    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip -j", []), std.sys.Clock.Test } { assert try_change(some_ways()) == "done" }
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip -j", ["m2"]), std.sys.Clock.Test } { assert try_change(some_ways()) == "done" }
+}
+
+test "only a port that answered before is asked again" {
+    let ways: Vec<Way> = [Way { name: "m2", address: "192.168.77.12", device: "eth0" }, Way { name: "m3", address: "192.168.77.13", device: "eth0" }]
+    let again = asked_again(ways, ["m2", "m2, port 53"])
+    assert again.len() == 1 && again[0].name == "m2" && again[0].ports == [53u16]
+}
+
+fn foreign(p: Present, ours: bool) -> str {
+    try {
+        refuse_foreign_device(p, ours)?
+        "fine"
+    } catch { Refused { code, .. } => code }
+}
+
+test "devices that Vas did not make are refused, and its own are not" {
+    let other = seen(",{\"ifname\":\"vas0\",\"linkinfo\":{\"info_kind\":\"vlan\"}}", "", "", "", "")?
+    assert foreign(other, true) == "BAD_INPUT" && foreign(other, false) == "BAD_INPUT"
+    assert foreign(all_there()?, true) == "fine" && foreign(all_there()?, false) == "BAD_INPUT"
+    assert foreign(seen("", "", "", "", "")?, false) == "fine"
+}
+
+test "some pods are asked after a change, under one name" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(PODS)?
+        assert pod_ways().is_empty()
+        for i in 2..12 { std.sys.write_text("$PODS/10.42.0.$i", std.json.encode(Holder { id: "a$i", ifname: "eth0", device: "vas$i", time: 0 }))? }
+        assert pod_ways().len() == PODS_ASKED && pod_ways()[0].name == THE_PODS && pod_ways()[0].device == BRIDGE
+    }
 }
 
 test "a program that fails in the middle of a change takes it back" {

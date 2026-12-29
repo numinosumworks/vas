@@ -3,7 +3,7 @@ name: pods
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/pods.blood, tests/pods.py, .github/workflows/pods.yml]
+    paths: [src/linux.blood, src/network.blood, src/pods.blood, src/wanted.blood, tests/pods.py, tools/lab.py, .github/workflows/pods.yml]
 
 permissions:
   contents: read

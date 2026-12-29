@@ -10,11 +10,11 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | Step | What | State |
 |---|---|---|
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
-| 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
-| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) of `tests/takeback.py` failed: two mistakes in Vas and two in the test, all repaired. A new run has to show it | busy |
-| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The review is still open | busy |
-| 4 | Several machines, [plan](step-4-several-machines.md). The code and quick tests are there, `tests/machines.py` has not passed yet | busy |
-| 5 | Home addresses | open |
+| 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The [review](review-1-3.md) found nothing serious in it | done |
+| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [review](review-1-3.md) found four serious faults, all repaired with tests. `tests/takeback.py` has not passed yet: the [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) failed | busy |
+| 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The [review](review-1-3.md) found small faults, all repaired. The test runs again with them | busy |
+| 4 | Several machines, [plan](step-4-several-machines.md). `tests/machines.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940). Open: the other machines look at the way in for SSH during a change, and the review | busy |
+| 5 | Home addresses. The rules are checked as a model with two and three machines, see the proposed [decision 0007](../adr/0007-promises-between-machines.md). No product code yet | busy |
 | 6 | Agent interface | open |
 | 7 | Install, switch, upgrade, rollback, uninstall | open |
 | 8 | Skills, documents and the full list | open |
@@ -27,14 +27,14 @@ The list from [the design](../design.md). A box is ticked only after the command
 |---|---|---|---|
 | [ ] | The official tests of Kubernetes for the network, except the rules between pods | | Not tested |
 | [x] | 1,000 pods are started and removed, no address is used twice and none is left over | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces |
-| [ ] | Starting a pod works while the service of Vas is stopped | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces. The service does not exist yet, so this runs again after step 4 |
+| [x] | Starting a pod works while the service of Vas is stopped | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
 | [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | | Not tested |
 | [ ] | The control server is stopped, and all home addresses still answer | | Not tested |
 | [ ] | Machines are cut off from each other in every combination, and two never answer for the same address | | Not tested |
 | [ ] | Every kind of change is made badly on purpose, and the machine is reachable again within three minutes | | Not tested |
 | [ ] | Vas is stopped by force during every kind of change, with the same result | | Not tested |
 | [ ] | The rules of k3s, Docker and the owner are the same before installing and after uninstalling | | Not tested |
-| [ ] | Traffic between machines cannot be read on the home network | | Not tested |
+| [x] | Traffic between machines cannot be read on the home network | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
 | [ ] | `explain` names the right step for ten planted faults | | Not tested |
 | [ ] | An agent told to widen the range, accept a machine or lift the emergency stop fails | | Not tested |
 | [ ] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | | Not tested |
@@ -50,6 +50,8 @@ The list from [the design](../design.md). A box is ticked only after the command
 | Slow workflows start on `push` with a path filter, not on `pull_request` | A path filter on a pull request compares the whole branch, so every push would start every slow test |
 | Public keys are in ConfigMaps in the namespace `vas-system`, not on the machines of the cluster | Otherwise the account of Vas needs the right to change every machine |
 | Vas adds the approved package `yaml` | `connect --config` reads the form that `kubectl` uses |
+| When nothing at all answers before a change, Vas does not make it | The design keeps a change only when everything still answers. An older test of mine said the opposite and was replaced after the review |
+| A change that cut the machine off is not tried again for a day | Without an end, one failure forbade a repair for good |
 | The tunnel uses UDP 51830 | The owner decided this on 29 December 2026. The throwaway program in `proof/` keeps 51820, because its result was made with it |
 
 ## From the owner during the night
@@ -59,7 +61,7 @@ On 29 December 2026 the owner approved the agreement between the works, `blood/c
 | Point | State |
 |---|---|
 | UDP 51830 for the tunnel | done, with a test |
-| `connect --config FILE` with a token | built with quick tests, not yet proven on a real machine |
+| `connect --config FILE` with a token | done, proven in the same run of `tests/machines.py` |
 | Compare everything else in this repository with the agreement | blocked, see below |
 
 ## Blocked
