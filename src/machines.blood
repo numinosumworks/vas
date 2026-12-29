@@ -33,7 +33,7 @@ struct ClusterSays { me: str, nodes: str, keys: str }
 struct Machines { wanted: Wanted, faults: Vec<Fault> = [] }
 
 @derive(std.Json)
-struct ObjectMeta { name: str }
+struct ObjectMeta { name: str, labels: Map<str, str> = Map.new() }
 
 @derive(std.Json)
 struct NodeSpec { podCIDR: str = "" }

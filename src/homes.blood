@@ -59,6 +59,8 @@ struct Homes {
     server: bool = false,
     looked: u64 = 0,
     nodes: Vec<str> = [],
+    /// Machines with a control server.
+    control: Vec<str> = [],
     services: Vec<Service> = [],
     slices: SliceList = SliceList { items: [] },
     leases: Map<str, Held> = Map.new(),
@@ -125,6 +127,7 @@ fn Homes.look(mut h: Homes) -> bool needs { Cluster, std.sys.Clock } {
         h.leases = Map.new()
         for l in list.items { h.leases.insert(l.metadata.name.clone(), Held { version: l.metadata.resourceVersion.clone(), holder: l.spec.holderIdentity.clone(), next: l.metadata.annotations.get_cloned(NEXT) ?? "" }) }
         h.nodes = nodes.items.map { n => n.metadata.name.clone() }
+        h.control = nodes.items.filter({ n => n.metadata.labels.contains("node-role.kubernetes.io/control-plane") }).map { n => n.metadata.name.clone() }
         h.services = services
         h.slices = slices
         for s in h.services {
@@ -268,7 +271,7 @@ fn Homes.round(mut h: Homes, w: Wanted, accepted: Accepted) -> Vec<Letter> needs
         let service = h.services.find({ s => s.address() == address })
         let can = if service is .Some(s) { able(s, h.slices, machines) } else { [] }
         let next = h.next_of(address)
-        let order = turns(address, can, h.keeper.books[i].holder, next)
+        let order = turns(address, can, h.control, h.keeper.books[i].holder, next)
         let now = std.sys.Clock.now()
         let v = View {
             wanted: service.is_some() && range.allows(address),

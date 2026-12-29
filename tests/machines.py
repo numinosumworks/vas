@@ -2,7 +2,6 @@
 
 It runs only on a machine of GitHub, see .github/workflows/machines.yml.
 """
-import base64
 import json
 import pathlib
 import subprocess
@@ -10,56 +9,16 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
+from cluster import accept, config, install, token_of, turn_on, waiting  # noqa: E402
 from lab import Failed, main, say, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
 SECRET = "the-pods-say-this-in-secret"
-RBAC = "rbac.authorization.k8s.io"
-UNIT = """[Unit]
-After=network-online.target
-[Service]
-ExecStart=/usr/local/bin/vas serve
-Restart=always
-RestartSec=1
-[Install]
-WantedBy=multi-user.target
-"""
-
-
-def account():
-    """The account of Vas. It can write only in its own namespace, and it cannot read a Secret."""
-    who = {"name": "vas", "namespace": "vas-system"}
-    subject = [{"kind": "ServiceAccount", **who}]
-    return {"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "vas-system"}},
-        {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": who},
-        {"apiVersion": "v1", "kind": "Secret", "metadata": {**who, "annotations": {"kubernetes.io/service-account.name": "vas"}}, "type": "kubernetes.io/service-account-token"},
-        {"apiVersion": f"{RBAC}/v1", "kind": "ClusterRole", "metadata": {"name": "vas"}, "rules": [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list"]}]},
-        {"apiVersion": f"{RBAC}/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "vas"}, "roleRef": {"apiGroup": RBAC, "kind": "ClusterRole", "name": "vas"}, "subjects": subject},
-        {"apiVersion": f"{RBAC}/v1", "kind": "Role", "metadata": who, "rules": [
-            {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list", "create", "update"]},
-            {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["get", "list", "create", "update"]}]},
-        {"apiVersion": f"{RBAC}/v1", "kind": "RoleBinding", "metadata": who, "roleRef": {"apiGroup": RBAC, "kind": "Role", "name": "vas"}, "subjects": subject}]}
-
 
 def test(lab):
     a, b, c = lab.machines
-    lab.put_k3s()
-    for m in lab.machines:
-        m.put(PROGRAM, "/usr/local/bin/vas")
-        m.run("mkdir -p /opt/cni/bin /var/lib/vas && chmod 700 /var/lib/vas && ln -s /usr/local/bin/vas /opt/cni/bin/vas")
-        m.run("for p in loopback portmap; do ln -s /var/lib/rancher/k3s/data/cni/$p /opt/cni/bin/$p; done")
-        m.write("/etc/systemd/system/vas.service", UNIT)
-    lab.start_k3s("flannel-backend: none\ndisable: [traefik, servicelb, metrics-server, local-storage]")
-    a.kubectl("apply -f -", input=json.dumps(account()))
-    until("the account has a token", lambda: a.get("secret vas -n vas-system").get("data", {}).get("token"), 30)
-    data = a.get("secret vas -n vas-system")["data"]
-    token = base64.b64decode(data["token"]).decode()
-
-    def config(**user):
-        cluster = {"server": "https://127.0.0.1:6444", "certificate-authority-data": data["ca.crt"]}
-        return json.dumps({"apiVersion": "v1", "kind": "Config", "current-context": "x", "contexts": [{"name": "x", "context": {"cluster": "x", "user": "x"}}],
-                           "clusters": [{"name": "x", "cluster": cluster}], "users": [{"name": "x", "user": user}]})
+    data = install(lab, PROGRAM)
+    token = token_of(data)
 
     def connect(m, text, mode="0600"):
         m.write("/root/access", text, mode)
@@ -67,32 +26,19 @@ def test(lab):
         if token in said:
             raise Failed("the token is in the answer")
         return json.loads(said)
-    for what, text, mode in [("runs a program", config(token=token, exec={"command": "/usr/bin/touch", "args": ["/root/ran"], "apiVersion": "client.authentication.k8s.io/v1"}), "0600"),
-                             ("has a password", config(username="a", password="b"), "0600"), ("others can read", config(token=token), "0644")]:
+    for what, text, mode in [("runs a program", config(data, token=token, exec={"command": "/usr/bin/touch", "args": ["/root/ran"], "apiVersion": "client.authentication.k8s.io/v1"}), "0600"),
+                             ("has a password", config(data, username="a", password="b"), "0600"), ("others can read", config(data, token=token), "0644")]:
         if connect(a, text, mode)["ok"] or a.run("ls /root/ran /var/lib/vas/cluster.json 2>/dev/null", check=False).strip():
             raise Failed(f"a file that {what} was used")
     say("PASS `connect --config` refuses a file that runs a program, has a password, or that others can read")
-
-    def state(m):
-        return json.loads(m.run("cat /run/vas/state.json", check=False) or "{}")
-
-    def waiting(m):
-        return {f["machine"] for f in state(m).get("faults", []) if f["code"] == "MACHINE_NOT_ACCEPTED"}
-
-    def accept(m, name):
-        key = json.loads(m.run(f"vas accept {name}"))["confirm"]
-        m.run(f"vas accept {name} --confirm {key}")
 
     def look(why):
         for m in lab.machines:
             print(f"--- {why} {m.name}", m.run("cat /run/vas/state.json; echo; wg show vas-wg peers; wg show vas-wg latest-handshakes; ip route; journalctl -u vas --no-pager | tail -5", check=False))
     for m in lab.machines:
-        if not connect(m, config(token=token))["ok"]:
+        if not connect(m, config(data, token=token))["ok"]:
             raise Failed("a file with only a token was refused")
-        m.write("/var/lib/vas/accepted.json", json.dumps({"v": 1, "me": m.name, "cluster": "10.42.0.0/16", "machines": []}), "0600")
-        plugins = [{"type": "vas"}, {"type": "portmap", "capabilities": {"portMappings": True}}]
-        m.write("/etc/cni/net.d/10-vas.conflist", json.dumps({"cniVersion": "1.0.0", "name": "vas", "plugins": plugins}))
-        m.run("systemctl enable --now vas")
+        turn_on(m)
     names = {m.name for m in lab.machines}
     try:
         until("each machine waits for the owner", lambda: all(waiting(m) == names - {m.name} for m in lab.machines), 120, 2)

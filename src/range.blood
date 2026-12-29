@@ -1,0 +1,44 @@
+namespace vas
+
+/// What the owner sees before a new range counts, and what they repeat to confirm it.
+struct NewRange { effects: Vec<str>, confirm: str }
+
+/// Refuses a range that would take an address of the home network that something needs.
+fn check_home_range(r: HomeRange, p: Present, w: Wanted) fails { Refused } {
+    if r.all().is_empty() { refuse("this is not a range of at most $MOST_ADDRESSES addresses, from the first to the last")? }
+    let .Some(own) = own_beside(p, r.first) else { refuse("this machine has no address in the network of ${r.first}")?; return }
+    let same = own_beside(p, r.last)
+    if same is .None || same is .Some(o) && o.address != own.address { refuse("${r.first} and ${r.last} are not in the same network")? }
+    let here = parse_address(own.address) ?? 0
+    let first = here >> (32 - own.bits) << (32 - own.bits)
+    let network = Range { first, bits: own.bits }
+    for (address, what) in [(network.at(0), "the address of the network itself"), (address_text(network.last()), "the address for all devices")] {
+        if r.allows(address) { refuse("$address is $what")? }
+    }
+    for o in own_addresses(p) { if r.allows(o.address) { refuse("${o.address} belongs to this machine")? } }
+    if router_of(p) is .Some(router) && r.allows(router.address) { refuse("${router.address} belongs to the router")? }
+    for o in w.others { if r.allows(o.address) { refuse("${o.address} belongs to the machine ${o.name}")? } }
+}
+
+/// Looks at a range, and asks the home network whether somebody already uses an address in it.
+fn look_at_range(r: HomeRange) -> NewRange needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    let p = read_home()
+    check_home_range(r, p, saved_wanted() ?? Wanted { range: "", cluster: "" })?
+    let device = (own_beside(p, r.first) ?? OwnAddress { device: "", address: "", bits: 0 }).device.clone()
+    // Those that Vas already holds answer too, and they stay.
+    let state = std.json.decode<HomeState>(std.sys.Fs.read_text(HOMES) ?? "") ?? HomeState {}
+    let ask = r.all().filter { a => !state.addresses.any({ h => h.address == a && h.holder != "" }) }
+    let answers = who_answer(device, ask)
+    for i in 0..ask.len() { if answers[i] != "" { fail Refused { code: "ADDRESS_IN_USE", cause: "the device ${answers[i]} already has the address ${ask[i]}" } } }
+    NewRange {
+        effects: ["apps can use the ${r.all().len()} addresses from ${r.first} to ${r.last} of your home network", "these must be outside the addresses that your router hands out. Vas cannot see which ones those are"],
+        confirm: "${r.first}-${r.last}-${read_shared().epoch}",
+    }
+}
+
+/// Makes a range count that the owner confirmed. The other machines hear it through the tunnel.
+fn set_range(r: HomeRange, confirm: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    if look_at_range(r)?.confirm != confirm { refuse("this is not what the preview showed. Look at it again")? }
+    let now = read_shared()
+    write_private(SHARED, std.json.encode(Shared { epoch: now.epoch + 1, first: r.first.clone(), last: r.last.clone(), paused: now.paused }))?
+}

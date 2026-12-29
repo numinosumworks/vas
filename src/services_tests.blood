@@ -71,12 +71,14 @@ test "only a machine with a ready pod can hold an address with the policy Local"
 }
 
 test "all machines work out the same order, and the last holder comes last" {
-    let order = turns("192.168.77.240", ["m1", "m2", "m3"], "", "")
-    assert order == turns("192.168.77.240", ["m3", "m1", "m2"], "", "") && order.len() == 3
-    assert turns("192.168.77.240", ["m1", "m2", "m3"], order[0], "")[2] == order[0]
-    assert turns("192.168.77.240", ["m1", "m2", "m3"], order[0], order[2])[0] == order[2]
+    let order = turns("192.168.77.240", ["m1", "m2", "m3"], [], "", "")
+    assert order == turns("192.168.77.240", ["m3", "m1", "m2"], [], "", "") && order.len() == 3
+    assert turns("192.168.77.240", ["m1", "m2", "m3"], [], order[0], "")[2] == order[0]
+    assert turns("192.168.77.240", ["m1", "m2", "m3"], [], order[0], order[2])[0] == order[2]
+    // A machine with a control server comes after the others, but before the one that failed.
+    for n in 0..9u32 { assert turns("192.168.77.${n + 100}", ["m1", "m2", "m3"], ["m1"], "m2", "") == ["m3", "m1", "m2"] }
     let firsts: Set<str> = Set.new()
-    for n in 0..30u32 { let _ = firsts.insert(turns("192.168.77.${n + 100}", ["m1", "m2", "m3"], "", "")[0].clone()) }
+    for n in 0..30u32 { let _ = firsts.insert(turns("192.168.77.${n + 100}", ["m1", "m2", "m3"], [], "", "")[0].clone()) }
     assert firsts.len() == 3
 }
 
