@@ -62,7 +62,7 @@ On 29 December 2026 the owner approved the agreement between the works, `blood/c
 
 ## Blocked
 
-**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. It asked for a field with "merge" in its name, and `.claude/settings.json` refuses `gh api` with that word. At 16:20 the file was still not on the main branch. Nothing in this repository was compared with the agreement, apart from the two points above.
+**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. It asked for a field with "merge" in its name, and `.claude/settings.json` refuses `gh api` with that word. At 16:10 the file was still not on the main branch. Nothing in this repository was compared with the agreement, apart from the two points above.
 
 What the owner has to do: merge the agreement, or put its text in this repository, or allow reading the branch that has it.
 
