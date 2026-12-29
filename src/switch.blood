@@ -188,7 +188,7 @@ fn make_account() -> Access needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
     let file: str = "$DATA/account.yaml"
     write_private(file, ACCOUNT)?
     defer std.sys.Fs.remove(file) ?? ()
-    let _ = kubectl(["apply", "--filename=$file"])?
+    let _ = kubectl(["apply", "--field-manager=vas", "--filename=$file"])?
     for _ in 0..20 {
         let text = kubectl(["get", "secret", "vas", "--namespace=$SPACE", "--output=json"])?
         let secret = std.json.decode<TokenSecret>(text) ?? TokenSecret {}

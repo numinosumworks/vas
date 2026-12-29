@@ -161,6 +161,8 @@ def test(lab):
     seen = vas(a, "on")
     if not seen.get("confirm") or "vas-system" in a.kubectl("get namespaces") or a.run("ls /etc/rancher/k3s/config.yaml.d", check=False).strip():
         raise Failed(f"the preview: {seen}")
+    if not any("Nekyia" in line for line in seen["effects"]["lines"]):
+        raise Failed(f"the preview does not say what Nekyia needs: {seen}")
     if vas(a, "on --confirm 0123456789abcdef").get("code") != "PREVIEW_OUTDATED" or vas(b, "on").get("ok"):
         raise Failed("the switch began without a right confirmation")
 

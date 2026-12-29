@@ -10,9 +10,9 @@
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: planned.** The [design](docs/design.md) is approved, and the first version is being built. Do not use it yet. It works with k3s first and with [Rubedo](https://github.com/numinosumworks/rubedo) later. The other projects are built first.
+> **Status: not released yet.** The first version is written and is tested on throwaway machines. The [progress file](docs/plans/progress.md) shows every result, also what does not work yet. Do not use it on a cluster that you need. It works with k3s, and with [Rubedo](https://github.com/numinosumworks/rubedo) later.
 
-## What it will do
+## What it does
 
 Vas gives every pod in a cluster an address and connects them, also between machines. It follows the [Container Network Interface](https://www.cni.dev/), the open standard for this.
 
@@ -43,7 +43,9 @@ There is no release yet, so `install.sh` refuses for now. With a release, the ow
 3. **On each other machine:** copy `/var/lib/vas/access.yaml` from the first one, run `sudo vas on --config FILE`, and delete the copy. It holds a token.
 4. **On every machine:** `sudo vas accept MACHINE` for every other one.
 
-Commands that change the network show first what will happen. `sudo vas off` gives the network back to k3s, and `sudo vas uninstall` removes everything.
+**Next to Nekyia:** lift its emergency stop with `sudo nekyia resume` before you run `sudo vas on`. It does not learn the new addresses of pods during a stop. Vas follows the [agreement between the works](https://github.com/numinosumworks/.github/blob/main/blood/compatibility.md).
+
+Commands that change the network show first what will happen. `sudo vas off` gives the network back to k3s, and `sudo vas uninstall` removes everything. `sudo vas backup FOLDER` saves your decisions, without keys and tokens, and `sudo vas restore FOLDER` puts them back.
 
 **Start with a new cluster if you can.** On a running cluster, every pod starts again and gets a new address, so all apps are away for some minutes. For a new cluster, write this into `/etc/rancher/k3s/config.yaml` on the machine with the control server before you install k3s, and then follow the steps above:
 

@@ -97,7 +97,9 @@ Only the administrator can use these. They are not in the list over MCP.
 | `sudo vas accept MACHINE [--confirm VALUE]` | Accepts a new machine, or a machine with a new key. Shows the key first |
 | `sudo vas resume` | Ends the emergency stop |
 | `sudo vas limit NUMBER` | Sets how many changes agents can make in an hour |
-| `sudo vas connect --config FILE` | Uses the access to the cluster in this file, in the form of `kubectl` and with a token |
+| `sudo vas connect [--config FILE]` | Makes an account in the k3s of this machine and uses it, or uses the access in this file, in the form of `kubectl` and with a token |
 | `sudo vas upgrade --file PATH [--confirm VALUE]` | Changes to the version in a signed release file, and back by itself when that one is not healthy. Shows a preview first |
 | `sudo vas rollback [--confirm VALUE]` | Goes back to the version before. Shows a preview first |
+| `sudo vas backup FOLDER` | Saves the decisions of the owner and the log of changes in a new folder there. Without keys and tokens |
+| `sudo vas restore FOLDER [--confirm VALUE]` | Puts the decisions of a backup back. Shows a preview first |
 | `sudo vas uninstall [--confirm VALUE]` | Gives the network back to k3s and removes everything that Vas made. Shows a preview first |

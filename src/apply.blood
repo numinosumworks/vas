@@ -71,6 +71,11 @@ fn apply(w: Wanted, is_repair: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Pro
         }
         if kind == "firewall table" { write_private("$DATA/table", c.content)? }
         if kind == "tunnel" { write_private("$DATA/tunnel", tunnel_text(w, own_key()?))? }
+        // Linux would refuse the port only in the middle of the change.
+        if kind == "tunnel" && !now.links.any({ l => l.ifname == TUNNEL && l.flags.contains("UP") }) {
+            let user = port_user(TUNNEL_PORT)
+            if user != "" { fail Refused { code: "PORT_IN_USE", cause: "${port_words(TUNNEL_PORT, user)}, so this machine has no tunnel to the others" } }
+        }
         make_change(c, now, all_ways(now, w))?
         if kind == "firewall table" { write_private("$DATA/table.json", std.json.encode(KnownTable { text: c.content.clone(), listed: look()?.table }))? }
         if is_repair { remember_repair(kind)? }

@@ -1,0 +1,78 @@
+namespace vas
+
+const BACKUP: str = "backup"
+const RESTORE: str = "restore"
+const BACKUP_FILE: str = "vas-backup.json"
+/// Far more than the decisions for any cluster that Vas is made for.
+const MOST_BACKUP: u64 = 1_048_576
+
+/// What a backup holds: only decisions of the owner. The key of this machine and the access to the
+/// cluster are secret, so they are not in it.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Backup { v: u64, version: str, time: str, decision: Decision, accepted: Accepted }
+
+fn backup_failed(cause: str) -> Refused { Refused { code: "BACKUP_FAILED", cause: cause.clone() } }
+
+fn backup_decisions(folder: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    must_be_installed()?
+    let time = std.time.format_rfc3339(std.sys.Clock.wall())
+    let place = "${std.path.normalize(folder)}/vas-backup-${time.replace(":", "-")[0..19]}Z"
+    if !there(folder) { fail backup_failed("the folder ${quoted(folder)} does not exist") }
+    if there(place) { fail backup_failed("${quoted(place)} exists already") }
+    let effects = Effects { action: BACKUP, target: place.clone(), lines: ["Saved the range, the change limit, the accepted machines and the log of changes in $place"] }
+    let _ = run("install", ["-d", "-m", "0700", place.clone()])?
+    let saved = Backup { v: 1, version: VERSION, time, decision: read_shared(), accepted: read_accepted() ?? Accepted { v: 1, me: "", cluster: "" } }
+    write_private("$place/$BACKUP_FILE", std.json.encode(saved))?
+    if there("$DATA/changes.log") { let _ = run("cp", ["$DATA/changes.log", place.clone()])? }
+    log_system(effects, "done")?
+    done_answer(effects, ["The key of this machine and the access to the cluster are not in it, because they are secret. A new machine gets new ones"], [])
+}
+
+/// Reads a backup as something that anybody can have changed.
+fn read_backup(place: str) -> Backup needs { std.sys.Fs } fails { Refused } {
+    let text = try { std.sys.Fs.read_regular_bounded_nofollow("$place/$BACKUP_FILE", MOST_BACKUP)?.to_str()? } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail backup_failed("${quoted(place)} is not a backup of Vas") }
+    let b = std.json.decode<Backup>(text) catch { std.json.Bad { .. } => fail backup_failed("${quoted(place)} is not a backup that this version can read") }
+    if b.v != 1 || !is_limit(b.decision.limit) { fail backup_failed("${quoted(place)} is not a backup that this version can read") }
+    b
+}
+
+/// The accepted machines after a restore. It has the same rules as `accept`.
+fn accepted_after(b: Backup, now: Accepted) -> Accepted fails { Refused } {
+    if b.accepted.me != now.me || b.accepted.cluster != now.cluster { fail backup_failed("the backup is from ${quoted(b.accepted.me)} with the pod addresses ${quoted(b.accepted.cluster)}, and this is ${now.me} with ${now.cluster}") }
+    let after = Accepted { v: now.v, me: now.me.clone(), cluster: now.cluster.clone() }
+    for m in b.accepted.machines { after = accept(after, m.name, m.key)? }
+    after
+}
+
+/// What changes with the accepted machines, one line for each.
+fn machine_lines(now: Accepted, after: Accepted) -> Vec<str> {
+    let lines: Vec<str> = []
+    for m in after.machines { if !now.machines.contains(m) { lines.push("${m.name} becomes a part of the tunnel of this machine, with the key ${m.key}") } }
+    for m in now.machines { if !after.machines.any({ x => x.name == m.name }) { lines.push("${m.name} is no part of the tunnel any more") } }
+    lines
+}
+
+/// Puts the decisions of a backup back. An emergency stop in it does not count: nobody asked for it now.
+fn restore_decisions(place: str, confirm: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
+    must_be_installed()?
+    not_while_paused()?
+    let b = read_backup(place)?
+    let had = read_accepted()?
+    let after = accepted_after(b, had)?
+    let now = read_shared()
+    let d = b.decision.clone()
+    let lines = machine_lines(had, after)
+    if d.first == "" && now.first != "" { fail backup_failed("the backup has no range of home addresses, and Vas uses one now") }
+    if d.first != now.first || d.last != now.last { for l in look_at_range(HomeRange { first: d.first.clone(), last: d.last.clone() })?.effects { lines.push(l.clone()) } }
+    if d.limit != now.limit { lines.push("Tools can make ${d.limit} changes in an hour on each machine. Before, it was ${now.limit}") }
+    if lines.is_empty() { return nothing_to_do() }
+    let effects = Effects { action: RESTORE, target: place.clone(), lines }
+    let warnings: Vec<str> = ["The range and the limit count for all machines. The accepted machines count only here", "A machine that was installed again has a new key. It then waits until you run sudo vas accept"]
+    if unless_confirmed(effects, warnings, "$RESTORE ${shell_word(place)}", confirm) is .Some(preview) { return preview }
+    with_log(effects) { => try {
+        if after != had { write_private(ACCEPTED, std.json.encode(after))? }
+        if d.first != now.first || d.last != now.last || d.limit != now.limit { decide(d.first, d.last, now.paused, d.limit)? }
+    } }?
+    done_answer(effects, warnings, [read_step("status")])
+}

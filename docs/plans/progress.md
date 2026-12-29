@@ -69,13 +69,28 @@ On 29 December 2026 the owner approved the agreement between the works, `blood/c
 |---|---|
 | UDP 51830 for the tunnel | done, with a test |
 | `connect --config FILE` with a token | done, proven in the same run of `tests/machines.py` |
-| Compare everything else in this repository with the agreement | blocked, see below |
+| Compare everything else in this repository with the agreement | done, see the next table |
+
+The agreement came onto the main branch at 18:14 and was read completely. These were the differences. The other parts that concern Vas were already so.
+
+| Difference | Now | Test |
+|---|---|---|
+| Vas had no `backup` and `restore` | Both exist. A backup holds the range, the limit, the accepted machines and the log of changes, and no key or token. `restore` shows a preview and follows the rules of `range` and `accept` | `src/backup_tests.blood`, `tests/agreement.py` |
+| Nothing looked whether a port is free | `install`, `on` and the service look at UDP 51830 and 983 and name the program: `PORT_IN_USE` | the same two |
+| A socket that cannot be made had the code `SYSTEM_FAILED` | `CANNOT_LISTEN`, in the log | `tests/agreement.py` |
+| Changes in the cluster had no name | `fieldManager=vas` everywhere | the same two |
+| The annotation for a move was `vas/next` | `numinosumworks.github.io/next` | the same two, and `tests/homes.py` moves an address with it |
+| `connect` needed a file | Without one, it finds k3s on the machine with the control server | the same two |
+| `explain` ended with status 1 when something does not work | Only `doctor` does | `src/backup_tests.blood` |
+| Nobody said that Nekyia must not be stopped during `on` | The preview of `on`, the README and the operator skill say it | `tests/install.py` reads the preview |
+| No test with the real Nekyia | `tests/agreement.py` builds it from its own repository at commit 689fb7a | itself |
+| The service should have the user `vas` | It runs as root. This part cannot work, see the proposed [decision 0008](../adr/0008-the-service-runs-as-root.md) | |
+
+`tests/agreement.py` runs on GitHub's machines and has not passed yet, and neither has `tests/install.py`.
 
 ## Blocked
 
-**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. It asked for a field with "merge" in its name, and `.claude/settings.json` refuses `gh api` with that word. At 16:10 the file was still not on the main branch. Nothing in this repository was compared with the agreement, apart from the two points above.
-
-What the owner has to do: merge the agreement, or put its text in this repository, or allow reading the branch that has it.
+Nothing.
 
 ## Next
 
@@ -83,4 +98,3 @@ What the owner has to do: merge the agreement, or put its text in this repositor
 2. Build step 7 from its plan.
 3. When `homes` passes, start the test that takes the power away 100 times.
 4. Let another agent review steps 4, 5 and 6, and the repairs of steps 1 to 3.
-5. Compare this repository with the agreement (rule L8) as soon as its text can be read.

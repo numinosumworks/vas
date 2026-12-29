@@ -70,7 +70,7 @@ def test(lab):
     was = watch.holder(one)[0]
     to = next(m.name for m in (b, c) if m.name != was)
     begin = time.time()
-    a.kubectl(f"annotate lease -n vas-system home-{one.replace('.', '-')} vas/next={to}")
+    a.kubectl(f"annotate lease -n vas-system home-{one.replace('.', '-')} numinosumworks.github.io/next={to}")
     until("the address moved", lambda: watch.holder(one)[0] == to, 40, 0.5)
     say(f"PASS the address moved from {was} to {to} after {time.time() - begin:.1f} s, nobody answered for {watch.silent(one, begin):.1f} s")
 

@@ -42,6 +42,8 @@ fn next_for(code: str, about: str) -> Vec<Step> {
         "RULES_NOT_ENFORCED" => [owner_step("start k3s without --disable-network-policy")],
         "PROGRAM_MISSING" => [owner_step("sudo apt install iproute2 nftables wireguard-tools iputils-arping")],
         "CLUSTER_UNREACHABLE" => [owner_step("look on the machine with the control server whether k3s runs: sudo systemctl status k3s")],
+        "PORT_IN_USE" => [owner_step("stop that program, or give it another port. See the programs with sudo ss -lunp")],
+        "BACKUP_FAILED" => [owner_step("sudo vas backup FOLDER")],
         "CHANGES_PAUSED" => [owner_step("sudo vas resume")],
         "PREVIEW_OUTDATED" => [read_step("run the command again without --confirm and look at the new preview")],
         "NOT_FOUND" | "BAD_INPUT" | "WRONG_USE" => [read_step("status")],

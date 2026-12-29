@@ -19,9 +19,11 @@ OWNER = {
     "accept": "Accepts a new machine, or a machine with a new key. Shows the key first",
     "resume": "Ends the emergency stop",
     "limit": "Sets how many changes agents can make in an hour",
-    "connect": "Uses the access to the cluster in this file, in the form of `kubectl` and with a token",
+    "connect": "Makes an account in the k3s of this machine and uses it, or uses the access in this file, in the form of `kubectl` and with a token",
     "upgrade": "Changes to the version in a signed release file, and back by itself when that one is not healthy. Shows a preview first",
     "rollback": "Goes back to the version before. Shows a preview first",
+    "backup": "Saves the decisions of the owner and the log of changes in a new folder there. Without keys and tokens",
+    "restore": "Puts the decisions of a backup back. Shows a preview first",
     "uninstall": "Gives the network back to k3s and removes everything that Vas made. Shows a preview first",
 }
 

@@ -99,16 +99,18 @@ fn usage_of(name: str) -> Option<str> {
         "accept" => .Some("sudo vas accept MACHINE [--confirm VALUE]"),
         "resume" => .Some("sudo vas resume"),
         "limit" => .Some("sudo vas limit NUMBER"),
-        "connect" => .Some("sudo vas connect --config FILE"),
+        "connect" => .Some("sudo vas connect [--config FILE]"),
         _ => .None,
     }
 }
 
-const COMMANDS: str = "This command does not exist. There are status, addresses, explain, doctor, report, move and pause, and for the owner range, accept, resume, limit, connect, install, on, off, upgrade, rollback and uninstall"
+const COMMANDS: str = "This command does not exist. There are status, addresses, explain, doctor, report, move and pause, and for the owner range, accept, resume, limit, connect, install, on, off, upgrade, rollback, backup, restore and uninstall"
 
-/// Runs a command and returns the exit status and what to print. `doctor` and `explain` end with 1
-/// when they found something that does not work.
-fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// The exit status for an answer that is no refusal. Only `doctor` with faults ends with 1.
+fn status_of(answer: str) -> u8 { if (try std.json.decode<HealthReport>(answer)) is .Ok(h) && !h.healthy { 1 } else { 0 } }
+
+/// Runs a command and returns the exit status and what to print.
+fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(usage) = usage_of(name) else { return (2, failure("UNKNOWN_COMMAND", COMMANDS, [read_step("status")])) }
     try {
         let options = tool_options(args)?
@@ -116,8 +118,7 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
         let (code, answer) = ask_tool(options.socket, command_call(name, options.rest)?)
         if code != 0 { return (code, answer) }
         if name == "report" { return save_report(".", answer, options.json) }
-        let is_bad = (try std.json.decode<HealthReport>(answer)) is .Ok(h) && !h.healthy || (try std.json.decode<Explanation>(answer)) is .Ok(e) && !e.works
-        (if is_bad { 1 } else { 0 }, if options.json { answer } else { answer_text(name, answer) ?? answer })
+        (status_of(answer), if options.json { answer } else { answer_text(name, answer) ?? answer })
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: $usage [--json]", [read_step("status")])) }
 }
 
@@ -139,13 +140,16 @@ fn words_of(args: [str]) -> str {
     text
 }
 
-fn connect_command(options: ToolOptions) -> (u8, str) needs { std.sys.Fs } fails { WrongUse } {
+/// Without a file, it makes the account in the k3s of this machine.
+fn connect_command(options: ToolOptions) -> (u8, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { WrongUse } {
     let w = read_words(options.rest, ["--config"], [])?
-    let .Some(file) = w.values.lookup("--config") else { fail WrongUse {} }
+    let file = w.values.lookup("--config") ?? ""
     if !w.plain.is_empty() { fail WrongUse {} }
     if !is_administrator() { return (2, needs_owner("connect${words_of(options.rest)}")) }
     try {
-        save_access(read_config(file)?)?
+        if file == "" && k3s_unit() != "k3s" { fail not_ready("this machine has no control server of k3s. Give the access with --config FILE") }
+        let access = if file == "" { make_account()? } else { read_config(file)? }
+        save_access(access)?
         (0, std.json.encode(ChangeAnswer { ok: true, changed: true, effects: .Some(Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on"] }) }))
     } catch { Refused { code, cause } => (2, refused(Refused { code, cause })) }
 }

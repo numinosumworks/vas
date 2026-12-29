@@ -150,8 +150,11 @@ def test(lab):
     seen = ask(a, f"move {address['web1']} {to}")
     if seen.get("changed") or not seen.get("confirm") or ask(a, f"move {address['web1']} {to} --confirm {'0' * 16}").get("code") != "PREVIEW_OUTDATED":
         raise Failed(f"a change without its preview: {seen}")
-    if not ask(a, f"move {address['web1']} {to} --confirm {seen['confirm']}").get("changed") or watch.holder(address["web1"], time.time() - 5)[0] != to:
-        raise Failed("the address did not move")
+    said, done = ask(a, f"move {address['web1']} {to} --confirm {seen['confirm']}"), time.time()
+    # Only looks of the phone after the answer count. The first machine it then sees must be the new one.
+    until("the phone looks again", lambda: watch.holder(address["web1"], done)[0], 5, 0.1)
+    if not said.get("changed") or watch.holder(address["web1"], done)[0] != to:
+        raise Failed(f"the address did not move to {to}: {said}, {watch.lines(done)}")
     owner(a, "limit 1")
     if confirmed(a, f"move {address['web1']} {now}").get("code") != "CHANGE_LIMIT_REACHED":
         raise Failed("the agent made more changes than the owner allows")

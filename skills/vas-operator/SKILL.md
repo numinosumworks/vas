@@ -32,8 +32,10 @@ Vas is the network of a small Kubernetes cluster. It gives every pod an address,
 - **FROM and TO** can be a pod or service as `NAMESPACE/NAME`, an address, the name of a machine, `here`, `home` or `internet`. `vas explain home shop/web` answers why an app cannot be opened at home.
 - **Changes take two steps.** The first call changes nothing: it shows what will happen and the command that confirms it. Read that, and then run the command it shows. `pause` is the only one that works at once.
 - **`--json`** gives the full answer. When `ok` is `false`, `code` says what is wrong, `cause` why, and `next` what to do. A `next` with `"needs": "owner"` is for the owner. All codes are in `docs/errors.md` of the project.
-- **Exit status:** 0 is good, 1 means that `doctor` or `explain` found something that does not work, and 2 means that the command was refused.
+- **Exit status:** 0 is good, 1 means that `doctor` found faults, and 2 means that the command was refused.
 - **Over MCP** the same seven tools come from the program `vas mcp`.
+
+**When a command is refused with `PORT_IN_USE`,** another program has UDP port 51830 or 983. The cause names it. Vas takes the port by itself as soon as it is free.
 
 ## Finding out why something does not work
 
@@ -103,7 +105,12 @@ You prepare these, and the owner runs them. Most show a preview first and need `
 | Give the network back, first on the machine with the control server | `sudo vas off` |
 | Change the version, one machine at a time | `sudo vas upgrade --file PATH`, and `sudo vas rollback` goes back |
 | Remove Vas and give the network back | `sudo vas uninstall` |
+| Save the range, the limit and the accepted machines, without anything secret | `sudo vas backup FOLDER` |
+| Put such a backup back on the same machine. The range and the limit then count for all machines | `sudo vas restore FOLDER` |
+| Use another access to the cluster, or make it again on the machine with the control server | `sudo vas connect --config FILE`, or `sudo vas connect` |
 | Set how many changes agents can make in an hour | `sudo vas limit NUMBER` |
+
+**Before `on`, look for Nekyia.** When it runs on a machine of the cluster, its emergency stop must be lifted first, with `sudo nekyia resume`. During a stop it does not learn new addresses of pods, and all its routes would end.
 
 **Say this before `on` and `off`:** every pod starts again and gets a new address, so all apps are away for some minutes. When the first machine has switched, the others have no network for new pods until `on` ran there too. When a check fails, everything goes back by itself. The file `access.yaml` holds a token, so it must not be sent through chat or mail, and the copy is deleted afterwards.
 

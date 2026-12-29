@@ -157,6 +157,25 @@ fn check_machine() needs { std.sys.Process, std.sys.Fs } fails { Refused } {
     if !there("/sys/module/wireguard") && (try run("modprobe", ["--dry-run", "wireguard"])).is_err() { fail Refused { code: "INSTALL_FAILED", cause: "this Linux has no WireGuard" } }
 }
 
+/// The program that uses this UDP port, or empty when nothing does.
+fn port_user(port: str) -> str needs { std.sys.Process } {
+    let said = (run("ss", ["-H", "-l", "-u", "-n", "-p", "sport = :$port"]) ?? "").trim().clone()
+    if said == "" { return "" }
+    // Linux itself also uses ports, such as for another WireGuard, and then there is no name.
+    let parts = said.split("((\"")
+    if parts.len() < 2 { "Linux itself, maybe for another WireGuard" } else { shorten(parts[1].split("\"")[0], 60) }
+}
+
+fn port_words(port: str, user: str) -> str { "UDP port $port is used by ${if user == "" { "another program" } else { user }}" }
+
+/// Refuses when another program has a port that Vas needs. The service of Vas may have its own already.
+fn check_ports() needs { std.sys.Process } fails { Refused } {
+    for port in [TUNNEL_PORT.clone(), "$PEER_PORT"] {
+        let user = port_user(port)
+        if user != "" && user != "vas" { fail Refused { code: "PORT_IN_USE", cause: "${port_words(port, user)}, and Vas needs it. Nothing was changed. sudo ss -lunp 'sport = :$port' shows it" } }
+    }
+}
+
 /// `sudo vas install`, which `install.sh` runs after it checked the release. It changes no network.
 fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused } {
     if there(UNIT) && there(PROGRAM) {
@@ -164,6 +183,7 @@ fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, s
         return std.json.encode(ChangeAnswer { ok: true, warnings: if has == VERSION { [] } else { ["version $has is installed already. Change it with sudo vas upgrade --file PATH"] } })
     }
     check_machine()?
+    check_ports()?
     let effects = Effects { action: INSTALL, target: VERSION, lines: ["Installed Vas $VERSION as the service vas. It changes no network until sudo vas on"] }
     try {
         if (run("getent", ["group", "vas"]) ?? "") == "" { let _ = run("groupadd", ["--system", "vas"])? }
@@ -189,6 +209,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
     not_while_paused()?
     if is_on() { return nothing_to_do() }
     check_machine()?
+    check_ports()?
     let unit = k3s_unit()
     if unit == "" { fail Refused { code: "NOT_READY", cause: "k3s is not installed on this machine" } }
     let is_server = unit == "k3s"
@@ -203,6 +224,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
         lines.push("Vas gets an account in the cluster. It can read machines, pods, services and rules between pods, and write only the addresses of services. It cannot read Secrets")
     } else { lines.push("k3s starts again and uses the network of Vas") }
     lines.push("The devices and firewall rules that Flannel leaves behind are removed. Other rules stay as they are")
+    lines.push("When Nekyia runs here, lift its emergency stop first, because it does not learn new addresses of pods during a stop")
     if member.others > 0 && is_server { lines.push("The ${member.others} other machines cannot reach the pods here, and their pods lose Flannel when k3s starts again there, until sudo vas on ran on each of them") }
     lines.push("If something that worked does not work afterwards, everything goes back by itself, at the latest after ${SWITCH_SECONDS / 60} minutes")
     let effects = Effects { action: ON, target: member.me.clone(), lines }
@@ -379,6 +401,8 @@ fn system_usage(name: str) -> Option<str> {
         "off" => .Some("sudo vas off [--confirm VALUE]"),
         "upgrade" => .Some("sudo vas upgrade --file PATH [--confirm VALUE]"),
         "rollback" => .Some("sudo vas rollback [--confirm VALUE]"),
+        "backup" => .Some("sudo vas backup FOLDER"),
+        "restore" => .Some("sudo vas restore FOLDER [--confirm VALUE]"),
         "uninstall" => .Some("sudo vas uninstall [--confirm VALUE]"),
         _ => .None,
     }
@@ -389,11 +413,12 @@ fn run_on_system(name: str, args: [str]) -> (u8, str) needs { Home, std.sys.Proc
     let usage = system_usage(name) ?? ""
     try {
         let options = tool_options(args)?
-        let known: Vec<str> = match name { "on" => ["--confirm", "--config"], "upgrade" => ["--confirm", "--file"], "install" => [], _ => ["--confirm"] }
+        let known: Vec<str> = match name { "on" => ["--confirm", "--config"], "upgrade" => ["--confirm", "--file"], "install" | "backup" => [], _ => ["--confirm"] }
         let w = read_words(options.rest, known, [])?
         let confirm = w.values.lookup("--confirm") ?? ""
         let file = w.values.lookup("--file") ?? ""
-        if !w.plain.is_empty() || (file != "") != (name == UPGRADE) { fail WrongUse {} }
+        let places: u64 = if name == BACKUP || name == RESTORE { 1 } else { 0 }
+        if w.plain.len() != places || (file != "") != (name == UPGRADE) { fail WrongUse {} }
         if !is_administrator() { return (2, needs_owner("$name${words_of(options.rest)}")) }
         let answer = try {
             match name {
@@ -402,6 +427,8 @@ fn run_on_system(name: str, args: [str]) -> (u8, str) needs { Home, std.sys.Proc
                 "off" => turn_off(confirm)?,
                 "upgrade" => upgrade_program(file, confirm)?,
                 "rollback" => rollback_program(confirm)?,
+                "backup" => backup_decisions(w.plain[0])?,
+                "restore" => restore_decisions(w.plain[0], confirm)?,
                 _ => uninstall_all(confirm)?,
             }
         } catch { Refused { code, cause } => refused(Refused { code, cause }) }

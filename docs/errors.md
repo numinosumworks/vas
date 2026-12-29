@@ -46,6 +46,8 @@ Every refusal and every fault has a fixed code, a cause and a next step. The cau
 |---|---|---|
 | `SERVER_NOT_RUNNING` | Vas does not answer. Pods keep their network | The owner looks at `sudo systemctl status vas` |
 | `NOT_READY` | Something that is needed first is not there yet, or another machine changes its network now | The cause says what is missing. Try again after a minute |
+| `PORT_IN_USE` | Another program uses UDP port 51830 or 983, which Vas needs | The cause names the program. The owner stops it or gives it another port. `sudo ss -lunp` shows all of them |
+| `CANNOT_LISTEN` | Vas cannot make its socket `/run/vas/vas.sock`, so no command works. Pods keep their network. It is only in the log | The owner looks at the folder `/run/vas` and at `sudo journalctl --unit=vas --lines=50`. Vas tries again every five seconds |
 | `CLUSTER_UNREACHABLE` | Vas cannot ask the control server. Pods and home addresses continue | The owner looks whether k3s runs on the machine with the control server |
 | `SYSTEM_FAILED` | A program or file of the system failed | The cause names it. Check the free space and the log: `sudo journalctl --unit=vas --lines=50` |
 
@@ -57,4 +59,5 @@ Every refusal and every fault has a fixed code, a cause and a next step. The cau
 | `INSTALL_FAILED` | This machine cannot run Vas, or its service did not start | The cause says why |
 | `RELEASE_INVALID` | The file is not a release for this machine, is older, or was changed | Download it again. Never install a file that this code refuses |
 | `UPGRADE_FAILED` | The version could not be changed | Look at the log: `sudo journalctl --unit=vas --lines=50` |
+| `BACKUP_FAILED` | The backup cannot be made, cannot be read, or is from another machine or cluster | The cause says why. Nothing was changed |
 | `NO_VERSION_BEFORE` | There is no earlier version to go back to | Nothing to do |

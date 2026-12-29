@@ -189,7 +189,7 @@ fn serve_tools() needs { Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std
             let socket = open_socket(SOCKET)?
             defer std.sys.Net.close_quiet(move socket)
             accept_tools(socket, CALL_MS)
-        } catch { NoSocket { path } => log_event(LogEvent { event: "no socket", about: path, code: "SYSTEM_FAILED" }) }
+        } catch { NoSocket { path } => log_event(LogEvent { event: "no socket", about: path, code: "CANNOT_LISTEN" }) }
         std.sys.Clock.sleep(std.time.millis(ROUND_MS))
     }
 }
@@ -213,7 +213,7 @@ fn serve_task(is_homes: bool) needs { Log, std.sys.Fs, std.sys.Process, std.sys.
                 if is_homes {
                     keep_homes(access) catch { std.sys.IoError { .. } => {
                         // The pods still need the other task, so this one tries again by itself.
-                        let fault = Fault { code: "SYSTEM_FAILED", machine: "", cause: "UDP port $PEER_PORT cannot be used, so this machine holds no home address" }
+                        let fault = Fault { code: "PORT_IN_USE", machine: "", cause: "${port_words("$PEER_PORT", port_user("$PEER_PORT"))}, so this machine holds no home address" }
                         write_private(HOMES, std.json.encode(HomeState { faults: [fault] })) ?? ()
                         std.sys.Clock.sleep(std.time.millis(ROUND_MS))
                     } }

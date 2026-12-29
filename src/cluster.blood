@@ -21,10 +21,13 @@ priv layer ClusterRoots(ca: str): std.sys.TlsRoots {
     }
 }
 
+/// Every write carries the name of Vas, so that the cluster knows which fields are its own.
+fn path_of(method: str, path: str) -> str { if method == "GET" { path.clone() } else { "$path?fieldManager=vas" } }
+
 layer ClusterHttp(access: Access): Cluster needs { http.Client } {
     fn ask(method: str, path: str, body: str) -> Reply fails { Refused } {
         try {
-            let url = "${access.server}$path"
+            let url = "${access.server}${path_of(method, path)}"
             let request = match method {
                 "GET" => http.ClientRequest.get(url),
                 "POST" => http.ClientRequest.post(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(body)),
@@ -101,7 +104,7 @@ struct Seen { version: str, since: u64 }
 const LEASES: str = "/apis/coordination.k8s.io/v1/namespaces/vas-system/leases"
 
 /// The machine that the owner or an agent wants as the next holder.
-const NEXT: str = "vas/next"
+const NEXT: str = "numinosumworks.github.io/next"
 
 fn lease_text(name: str, version: str, holder: str, seconds: u64) -> str needs { std.sys.Clock } { lease_with(name, version, holder, seconds, "") }
 

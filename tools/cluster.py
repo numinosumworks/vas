@@ -32,7 +32,7 @@ def account():
         {"apiVersion": f"{RBAC}/v1", "kind": "RoleBinding", "metadata": who, "roleRef": {"apiGroup": RBAC, "kind": "Role", "name": "vas"}, "subjects": subject}]}
 
 
-def install(lab, program):
+def install(lab, program, without="traefik, servicelb, metrics-server, local-storage"):
     """k3s without a network of its own, and the program of Vas, which does not run yet."""
     lab.put_k3s()
     for m in lab.machines:
@@ -41,7 +41,7 @@ def install(lab, program):
         m.run("for p in loopback portmap; do ln -s /var/lib/rancher/k3s/data/cni/$p /opt/cni/bin/$p; done")
         m.run("groupadd --system vas")
         m.run("vas unit > /etc/systemd/system/vas.service")
-    lab.start_k3s("flannel-backend: none\ndisable: [traefik, servicelb, metrics-server, local-storage]")
+    lab.start_k3s(f"flannel-backend: none\ndisable: [{without}]")
     server = lab.machines[0]
     server.kubectl("apply -f -", input=json.dumps(account()))
     until("the account has a token", lambda: server.get("secret vas -n vas-system").get("data", {}).get("token"), 30)
@@ -80,9 +80,9 @@ def accept(m, name):
     return seen
 
 
-def start(lab, program):
+def start(lab, program, **options):
     """Everything until pods on all machines reach each other."""
-    data = install(lab, program)
+    data = install(lab, program, **options)
     for m in lab.machines:
         m.write("/root/access", config(data, token=token_of(data)), "0600")
         m.run("vas connect --config /root/access && rm /root/access")

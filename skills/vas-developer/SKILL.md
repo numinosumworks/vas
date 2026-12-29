@@ -52,6 +52,7 @@ A new error code also goes into `docs/errors.md`. After a change of a tool or co
 | `tests/power.py` | 100 times without power. It takes hours |
 | `tests/agent.py` | What an agent cannot do, and 13 planted faults for `explain` |
 | `tests/install.py`, `tests/systems.py` | Install, switch, upgrade, broken upgrade, rollback and uninstall |
+| `tests/agreement.py` | What Vas agreed with the other works: signed changes in the cluster, ports, backups, and the real Nekyia that reaches a pod on another machine |
 | `tests/official.py` | The official tests of Kubernetes for the network |
 | `tests/speed.py` | Speed compared with Flannel over WireGuard, size and memory |
 | `tools/fresh-agent.py rehearse` | That the machines for the fresh-agent test can be made, broken and repaired |

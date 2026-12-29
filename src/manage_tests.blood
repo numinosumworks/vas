@@ -44,7 +44,7 @@ test "an agent cannot do what only the owner can, and gets the exact command" {
 }
 
 test "the owner gets the command of connect as a person types it" {
-    provide { std.sys.MemFs() } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
         let options = tool_options(["--json", "--config", "/tmp/x"])?
         assert connect_command(options)?.1.contains("\"action\":\"sudo vas connect --config /tmp/x\"")
     }

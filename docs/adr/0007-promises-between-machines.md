@@ -30,4 +30,7 @@ One machine would have to be in both groups, so two machines never hold one addr
 
 - `src/holding_tests.blood` checks this with two and three machines, in every order of events, with lost messages and restarts. It also shows that leaving out any single rule leads to two holders. More than three machines were not checked.
 - **With two machines,** when the one with the control server loses power, the other lets go of its addresses. It cannot tell a dead machine from a cut cable. Three machines do not have this limit.
+- **The machine with the control server** is the last choice to hold an address. When it loses power, the leases are gone with it, and nobody can take its addresses over.
+- **A machine that holds nothing** gives up the promise to itself when another machine keeps the address or asks for it with a smaller name. Otherwise two machines that ask at once would wait for each other.
+- **A machine that stops completely and continues later,** such as a suspended virtual machine, can answer for an old address for a moment, until it looks at its clock.
 - All machines must agree on how many there are. Until the owner has accepted a new machine everywhere, the higher number counts.
