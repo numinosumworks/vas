@@ -1,0 +1,172 @@
+namespace vas
+
+const BRIDGE: str = "vas0"
+const TUNNEL: str = "vas-wg"
+const TUNNEL_PORT: str = "51830"
+/// A packet of WireGuard is 60 bytes larger than what it carries, or 80 with IPv6.
+const MTU: str = "1420"
+/// What `ip` says about an address without an end.
+const FOREVER: u64 = 4294967295
+
+@derive(std.Json)
+struct LinkKind { info_kind: str = "" }
+@derive(std.Json)
+struct Link { ifname: str = "", flags: Vec<str> = [], mtu: u64 = 0, master: str = "", linkinfo: LinkKind = LinkKind {} }
+@derive(std.Json)
+struct Address { local: str = "", prefixlen: u64 = 0, valid_life_time: u64 = FOREVER }
+@derive(std.Json)
+struct Addresses { ifname: str = "", addr_info: Vec<Address> = [] }
+@derive(std.Json)
+struct Route { dst: str = "", gateway: str = "", dev: str = "", prefsrc: str = "" }
+
+/// The network of this machine as it is now.
+pub struct Present { links: Vec<Link>, addresses: Vec<Addresses>, routes: Vec<Route>, tunnel: str, table: str }
+
+/// Reads what `ip -j`, `wg showconf` and `nft list table` say. Something that is not there is empty.
+fn read_present(links: str, addresses: str, routes: str, tunnel: str, table: str) -> Present fails { Refused } {
+    try {
+        Present { links: std.json.decode<Vec<Link>>(links)?, addresses: std.json.decode<Vec<Addresses>>(addresses)?, routes: std.json.decode<Vec<Route>>(routes)?, tunnel: tunnel.clone(), table: table.clone() }
+    } catch { std.json.Bad { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "the answer of `ip` cannot be read" } }
+}
+
+/// Whether this can be the name of a network device, and nothing else.
+fn is_device(name: str) -> bool {
+    if name.is_empty() || name.len() > 15 || name.starts_with("-") { return false }
+    for i in 0..name.len() { if name.byte(i) <= ' ' || name.byte(i) > '~' || name.byte(i) == '/' { return false } }
+    true
+}
+
+fn Present.has_device(p: Present, name: str, kind: str) -> bool { p.links.any { l => l.ifname == name && l.linkinfo.info_kind == kind } }
+
+fn Present.is_ready(p: Present, name: str) -> bool { p.links.any { l => l.ifname == name && "${l.mtu}" == MTU && l.flags.contains("UP") } }
+
+/// The addresses of a device that have no end. A home address has one, so it is not in this list.
+fn Present.fixed_addresses(p: Present, name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for a in p.addresses {
+        if a.ifname != name { continue }
+        for i in a.addr_info { if i.valid_life_time == FOREVER && parse_address(i.local).is_some() { found.push("${i.local}/${i.prefixlen}") } }
+    }
+    found
+}
+
+/// The first address of the range is for the tunnel and the second for the bridge.
+fn bridge_address(w: Wanted) -> str {
+    let .Some(range) = parse_range(w.range) else { return "" }
+    range.at(1)
+}
+
+fn tunnel_address(w: Wanted) -> str {
+    let .Some(range) = parse_range(w.range) else { return "" }
+    range.at(0)
+}
+
+/// What makes one device have the right kind, size and address. Nothing when it already has them.
+fn device_commands(p: Present, name: str, kind: str, address: str) -> Vec<Vec<str>> {
+    let commands: Vec<Vec<str>> = []
+    let there = p.has_device(name, kind)
+    if !there {
+        if p.links.any({ l => l.ifname == name }) { commands.push(["ip", "link", "del", name.clone()]) }
+        commands.push(["ip", "link", "add", name.clone(), "mtu", MTU, "type", kind.clone()])
+    }
+    let addresses = if there { p.fixed_addresses(name) } else { [] }
+    if !addresses.contains(address) { commands.push(["ip", "addr", "replace", address.clone(), "dev", name.clone()]) }
+    for a in addresses { if a != address { commands.push(["ip", "addr", "del", a.clone(), "dev", name.clone()]) } }
+    if !there || !p.is_ready(name) { commands.push(["ip", "link", "set", name.clone(), "mtu", MTU, "up"]) }
+    commands
+}
+
+fn bridge_commands(p: Present, w: Wanted) -> Vec<Vec<str>> {
+    let .Some(range) = parse_range(w.range) else { return [] }
+    device_commands(p, BRIDGE, "bridge", "${bridge_address(w)}/${range.bits}")
+}
+
+fn tunnel_commands(p: Present, w: Wanted) -> Vec<Vec<str>> { device_commands(p, TUNNEL, "wireguard", "${tunnel_address(w)}/32") }
+
+fn route_commands(p: Present, w: Wanted) -> Vec<Vec<str>> {
+    let commands: Vec<Vec<str>> = []
+    let source = bridge_address(w)
+    for o in w.others {
+        if !p.routes.any({ r => r.dev == TUNNEL && r.dst == o.range && r.prefsrc == source }) {
+            commands.push(["ip", "route", "replace", o.range.clone(), "dev", TUNNEL, "src", source.clone()])
+        }
+    }
+    for r in p.routes {
+        if r.dev == TUNNEL && parse_range(r.dst).is_some() && !w.others.any({ o => o.range == r.dst }) { commands.push(["ip", "route", "del", r.dst.clone(), "dev", TUNNEL]) }
+    }
+    commands
+}
+
+/// The settings of the tunnel, in the form that `wg syncconf` reads.
+fn tunnel_text(w: Wanted, key: str) -> str {
+    let text = "[Interface]\nListenPort = $TUNNEL_PORT\nPrivateKey = $key\n"
+    for o in w.others { text.push("\n[Peer]\nPublicKey = ${o.key}\nAllowedIPs = ${o.range}\nEndpoint = ${o.address}:$TUNNEL_PORT\n") }
+    text
+}
+
+fn same_tunnel(a: str, b: str) -> bool { parts_of(a) == parts_of(b) }
+
+/// The parts of such settings, each with its lines in order, so that two can be compared.
+fn parts_of(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in text.split("[") {
+        let lines = part.trim().lines()
+        lines.sort()
+        if !part.trim().is_empty() { parts.push(std.text.join(lines, "\n")) }
+    }
+    parts.sort()
+    parts
+}
+
+/// The firewall table of Vas, in a form that replaces the one before in a single step.
+fn table_text(w: Wanted) -> str {
+    let rules = "  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr ${w.range} ip daddr != ${w.cluster} oifname != \"$BRIDGE\" masquerade\n  }\n"
+    saved_table("table ip vas {\n$rules}\n")
+}
+
+/// What puts the table back. Only Vas writes in this table, so it is replaced as a whole.
+fn saved_table(now: str) -> str { "table ip vas {}\ndelete table ip vas\n$now" }
+
+/// What puts the devices and routes of Vas back, for `ip -force -batch`. A line that is not needed fails and does no harm.
+fn saved_ip(p: Present) -> str {
+    let text = ""
+    for (name, kind) in [(BRIDGE, "bridge"), (TUNNEL, "wireguard")] {
+        if !p.has_device(name, kind) {
+            text.push("link del $name\n")
+            continue
+        }
+        text.push("link add $name type $kind\n")
+        for l in p.links { if l.ifname == name { text.push("link set $name mtu ${l.mtu} ${if l.flags.contains("UP") { "up" } else { "down" }}\n") } }
+        text.push("addr flush dev $name permanent\n")
+        for a in p.fixed_addresses(name) { text.push("addr add $a dev $name\n") }
+        if name == BRIDGE {
+            for l in p.links { if l.master == BRIDGE && is_device(l.ifname) { text.push("link set ${l.ifname} master $BRIDGE\n") } }
+            continue
+        }
+        text.push("route flush dev $name\n")
+        for r in p.routes {
+            if r.dev != name || parse_range(r.dst).is_none() { continue }
+            text.push("route replace ${r.dst} dev $name")
+            if parse_address(r.prefsrc).is_some() { text.push(" src ${r.prefsrc}") }
+            text.push("\n")
+        }
+    }
+    text
+}
+
+/// Refuses a range for pods that something else on this machine already uses.
+fn refuse_used_range(p: Present, w: Wanted) fails { Refused } {
+    let .Some(cluster) = parse_range(w.cluster) else { return }
+    for a in p.addresses {
+        if a.ifname == BRIDGE || a.ifname == TUNNEL { continue }
+        for i in a.addr_info {
+            let .Some(address) = parse_address(i.local) else { continue }
+            if cluster.has(address) { fail Refused { code: "BAD_INPUT", cause: "the device ${a.ifname} already has an address in the range of the pods" } }
+        }
+    }
+    for r in p.routes {
+        if r.dev == BRIDGE || r.dev == TUNNEL { continue }
+        let .Some(range) = parse_range(r.dst) else { continue }
+        if cluster.meets(range) { fail Refused { code: "BAD_INPUT", cause: "a route over ${r.dev} already uses the range of the pods" } }
+    }
+}

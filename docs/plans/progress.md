@@ -48,11 +48,24 @@ The list from [the design](../design.md). A box is ticked only after the command
 |---|---|
 | The branch starts from `docs/first-version-assignment`, pull request 5, which was not merged when the work began | The owner's message of this night names the assignment and says it holds the decisions. Merging it stays with the owner |
 | Slow workflows start on `push` with a path filter, not on `pull_request` | A path filter on a pull request compares the whole branch, so every push would start every slow test |
+| The tunnel uses UDP 51830 | The owner decided this on 29 December 2026. The throwaway program in `proof/` keeps 51820, because its result was made with it |
+
+## From the owner during the night
+
+On 29 December 2026 the owner approved the agreement between the works, `blood/compatibility.md` in the shared rules, as rule L8. For Vas the message names two points:
+
+| Point | State |
+|---|---|
+| UDP 51830 for the tunnel | done, with a test |
+| `connect --config FILE` with a token | open, part of step 4 |
+| Compare everything else in this repository with the agreement | blocked, see below |
 
 ## Blocked
 
-Nothing.
+**The agreement itself was not read.** The file was asked for once on the main branch of `numinosumworks/.github` and the answer was empty. The rules on that branch had no L8. A second call, which also looked at the other branches and pull requests, was refused, so it was not repeated. Nothing in this repository was compared with the agreement, apart from the two points above.
+
+What the owner has to do: merge the agreement, or put its text in this repository, or allow reading the branch that has it.
 
 ## Next
 
-Build step 2 from its plan. Let a second agent review step 1 as soon as the Mac has room for one.
+Build step 2 from its plan. In step 4, build `connect --config FILE` with a token. Compare this repository with the agreement (rule L8) as soon as its text can be read. Let a second agent review step 1 as soon as the Mac has room for one.
