@@ -126,7 +126,7 @@ pub fn pod_call(c: Call) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clo
     }
 }
 
-fn broken_folder() -> Refused { Refused { code: "SYSTEM_FAILED", cause: "the folder /run/vas cannot be used" } }
+fn broken_folder() -> Refused { Refused { code: "SYSTEM_FAILED", cause: "the folder /run/vas or /var/lib/vas cannot be used" } }
 
 /// The range for the pods of this machine. It works without the service.
 fn pod_range() -> Range needs { std.sys.Fs } fails { Refused } {

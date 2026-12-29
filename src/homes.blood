@@ -13,6 +13,9 @@ struct Decision {
     /// while the owner decides something else on another one.
     stop: u64 = 0,
     paused: bool = false,
+    /// Which stop this is: the machine where it began, and its number there. After a resume, the stop
+    /// that was lifted.
+    which: str = "",
     /// How many changes tools can make in an hour, on each machine.
     limit: u64 = 10,
 }
@@ -125,7 +128,8 @@ fn read_shared() -> Decision needs { std.sys.Fs } { std.json.decode<Decision>(st
 fn Decision.range(s: Decision) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
 
 /// What counts when a machine knows `a` and hears `b`. All machines come to the same result, in any
-/// order. With the same number, an emergency stop wins, so that it is never lost.
+/// order. With the same number, an emergency stop wins, so that it is never lost. A resume ends only
+/// the stop that its machine knew. Another one stays, also when its number is lower.
 fn merged(a: Decision, b: Decision) -> Decision {
     let out = a.clone()
     let is_later = b.epoch > a.epoch || b.epoch == a.epoch && "${b.first} ${b.last} ${b.limit}".cmp("${a.first} ${a.last} ${a.limit}") == .Greater
@@ -135,10 +139,13 @@ fn merged(a: Decision, b: Decision) -> Decision {
         out.last = b.last.clone()
         out.limit = b.limit
     }
-    if b.stop <= MOST_EPOCH && (b.stop > a.stop || b.stop == a.stop && b.paused) {
-        out.stop = b.stop
-        out.paused = b.paused
-    }
+    if b.stop > MOST_EPOCH { return out }
+    let is_newer = if b.stop != a.stop { b.stop > a.stop } else if b.paused != a.paused { b.paused } else { b.which.cmp(a.which) == .Greater }
+    let (last, other) = if is_newer { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+    let is_unknown = other.paused && !last.paused && other.which != last.which
+    out.stop = last.stop
+    out.paused = last.paused || is_unknown
+    out.which = if is_unknown { other.which } else { last.which }
     out
 }
 

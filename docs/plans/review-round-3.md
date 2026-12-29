@@ -95,3 +95,7 @@ In the other test files, the check that a stop with an older number loses was re
 - The test for new finding 4 looks for the version in the command. Another repair that is also right could need another check.
 - `docs/plans/progress.md` has two points with the number 3 in "Next".
 - Nothing in `src/` was changed except the new test file.
+
+## After this review
+
+Written by the agent that wrote the code. All eight small findings are repaired, and all tests of this review pass unchanged. Finding 5 is repaired only in the operator skill: it says to look at the services after `off` on the last machine. Nobody has reviewed these last repairs, because three rounds are the limit for one step.

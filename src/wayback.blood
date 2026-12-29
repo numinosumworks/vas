@@ -62,6 +62,8 @@ fn WayBack.keep(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refuse
 /// Goes back now, and waits until that has ended.
 fn WayBack.go(b: WayBack) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
     let unit = back_unit(b.name)
+    // The change can have written something after this began, so it must run again.
+    if run("systemctl", ["show", "--property=ActiveState", "--value", "$unit.service"])?.trim() == "activating" { let _ = run_for("systemctl", ["start", "$unit.service"], LONG_NS) ?? "" }
     if !there("$BACKS/${b.name}.armed") {
         // It ran already, and something can have been changed after it.
         remove_file("$BACKS/${b.name}.done")?

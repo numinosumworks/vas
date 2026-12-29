@@ -8,6 +8,7 @@ import os
 import pathlib
 import statistics
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
 from cluster import start, web  # noqa: E402
@@ -40,6 +41,16 @@ def measure(lab, name):
     return statistics.median(found)
 
 
+def other_processors(lab, name, device):
+    """Only shown, and not part of the result. WireGuard works for each peer on one processor, by a
+    number that counts up when a peer is made. This makes the peers again, for each combination."""
+    for machines in (lab.machines, lab.machines[:1], lab.machines):
+        for m in machines:
+            m.run(f"umask 077; wg showconf {device} > /run/speed.conf; for p in $(wg show {device} peers); do wg set {device} peer $p remove; done; wg addconf {device} /run/speed.conf; rm /run/speed.conf")
+        time.sleep(3)
+        measure(lab, f"{name}, peers made again on {len(machines)} machines")
+
+
 def clean(lab):
     for m in lab.machines:
         m.run("systemctl disable --now vas; ip link del vas0; ip link del vas-wg; nft delete table ip vas; rm -rf /etc/cni/net.d /opt/cni/bin /var/lib/vas /run/vas", check=False)
@@ -58,6 +69,7 @@ def test(lab):
     clean(lab)
     start(lab, PROGRAM)
     vas = measure(lab, "Vas")
+    other_processors(lab, "Vas", "vas-wg")
     size = os.path.getsize(PROGRAM)
     memory = {}
     for m in lab.machines:
@@ -66,6 +78,7 @@ def test(lab):
     say(f"the program has {size / MB:.1f} MB, and uses {', '.join(f'{now:.1f} MB (at most {most:.1f}) on {name}' for name, (now, most) in memory.items())}")
     clean(lab)
     second = flannel(lab)
+    other_processors(lab, "Flannel with WireGuard", "flannel-wg")
     part = vas / statistics.mean([first, second])
     say(f"Vas has {part:.0%} of the speed of Flannel with WireGuard")
     if part < 0.9:

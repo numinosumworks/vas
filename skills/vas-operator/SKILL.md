@@ -89,6 +89,7 @@ Only the owner can lift it, with `sudo vas resume`. A stop stays on when the own
 
 - **The control server is down:** pods and home addresses continue. New home addresses wait. When Vas itself starts again in that time on a machine that holds an address, the machine lets go of it after about 13 seconds.
 - **With only two machines,** the addresses go down when the machine with the control server loses power, because the other one cannot know whether it is the one that is cut off. With three, the other two take over what a machine without a control server held.
+- **After `off` on several machines,** a service can still show a home address of Vas. The control server goes first, and the others can give addresses until they are off too. Look at `kubectl get services -A` at the end.
 - **Rules between pods** (`NetworkPolicy`) are not enforced by Vas. k3s does that itself unless it was turned off, and then `status` shows `RULES_NOT_ENFORCED`.
 - **There is no IPv6** in this version.
 

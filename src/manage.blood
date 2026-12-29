@@ -202,7 +202,7 @@ fn changes_left() -> (u64, std.time.Timestamp) needs { std.sys.Fs, std.sys.Clock
 
 fn plan_pause(on: bool) -> Plan needs { std.sys.Fs } {
     let lines: Vec<str> = if read_shared().paused == on { [] } else if on { ["No change by people or agents, no new home address and no new machine, until the owner lifts this with sudo vas resume", "Traffic continues, new pods are connected, and a home address still moves when a machine fails"] } else { ["The emergency stop ends on every machine that this one can reach"] }
-    Plan { effects: Effects { action: if on { PAUSE } else { RESUME }, target: "all machines", lines } }
+    Plan { effects: Effects { action: if on { PAUSE } else { RESUME }, target: "all machines", lines }, mark: read_shared().which }
 }
 
 /// Makes a new decision for all machines. The others hear it through the tunnel within some seconds.
@@ -213,7 +213,9 @@ fn decide(first: str, last: str, limit: u64) needs { std.sys.Fs } fails { Refuse
 }
 
 fn set_pause(on: bool) needs { std.sys.Fs } fails { Refused } {
-    let new = Decision { stop: read_shared().stop + 1, paused: on }
+    let now = read_shared()
+    let me = (read_accepted() ?? Accepted { v: 1, me: "", cluster: "" }).me
+    let new = Decision { stop: now.stop + 1, paused: on, which: if on { "$me ${now.stop + 1}" } else { now.which.clone() } }
     if save_decision(new)?.paused != on { fail Refused { code: "PREVIEW_OUTDATED", cause: "another decision was made at the same moment" } }
 }
 
