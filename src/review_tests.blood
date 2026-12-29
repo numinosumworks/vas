@@ -1,0 +1,211 @@
+namespace vas
+
+// Tests of the reviewer. The numbers are those of docs/plans/review-1-3-cases.md. A test that fails
+// is a finding in docs/plans/review-1-3.md.
+
+/// Programs that are not real. When a call contains `at`, the timer ends just before it: systemd runs
+/// the way back once, and only when the file `armed` exists, as the unit says.
+layer LateLinux(at: str): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let words: Vec<str> = [cmd.program.clone()]
+        for a in cmd.args { words.push(a.clone()) }
+        let line = std.text.join(words, " ")
+        let ended = line.contains(at) && !std.sys.Fs.exists("/ended")?
+        if ended { std.sys.write_text("/ended", "")? }
+        let before = std.sys.Fs.read_text("/calls") ?? ""
+        if (ended || line == "systemctl start vas-takeback.service") && std.sys.Fs.exists(ARMED)? {
+            std.sys.Fs.rename(ARMED, TAKEN_BACK)?
+            before.push("WAY BACK\n")
+        }
+        if line == "systemctl start vas-takeback.timer" {
+            for name in ["nft", "ip", "wg", "armed"] { if std.sys.Fs.exists("$BACK/$name")? { before.push("SAVED $name\n") } }
+        }
+        std.sys.write_text("/calls", "$before$line\n")?
+        let said = if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line.contains("--property=ActiveState") { "inactive\n" } else { "" }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// The place of the last call that contains a text, counted from 1. 0 means never.
+fn last_place(line: str) -> u64 needs { std.sys.Fs } {
+    let found: u64 = 0
+    let n: u64 = 0
+    for c in calls() {
+        n += 1
+        if c.contains(line) { found = n }
+    }
+    found
+}
+
+test "T2 everything is saved before the timer starts" {
+    provide { std.sys.MemFs(), LateLinux("never"), FakeHome("", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()) == "done"
+        for name in ["nft", "ip", "wg", "armed"] { assert last_place("SAVED $name") != 0 && last_place("SAVED $name") < last_place("ip route replace") }
+    }
+}
+
+test "T3 T8 the way back does not call Vas, and goes on when one step fails" {
+    let steps = BACK_SERVICE.lines().filter { l => l.starts_with("ExecStart=") }
+    assert steps.len() == 4
+    for i in 0..3 { assert steps[i].starts_with("ExecStart=-") }
+    for s in steps { assert !s.contains("bin/vas") }
+}
+
+test "T7 a device of somebody else with the name of the bridge is not removed" {
+    let p = seen(",{\"ifname\":\"vas0\",\"flags\":[\"UP\"],\"mtu\":1500,\"linkinfo\":{\"info_kind\":\"vlan\"}}", "", "", "", "")?
+    assert !lines_of(bridge_commands(p, two_others())).contains("ip link del vas0")
+}
+
+test "T7 the way back does not remove a device of somebody else" {
+    let p = seen(",{\"ifname\":\"vas0\",\"flags\":[\"UP\"],\"mtu\":1500,\"linkinfo\":{\"info_kind\":\"vlan\"}}", "", "", "", "")?
+    assert !saved_ip(p).contains("link del vas0")
+}
+
+test "T9 the pods are checked after a change" {
+    let w = two_others()
+    let before = ways_of(seen("", "", "", "", "")?, w).len()
+    // The same machine, now with the bridge, the tunnel and one pod.
+    assert ways_of(all_there()?, w).len() > before
+}
+
+test "T10 a change is not kept when nothing at all could be checked" {
+    provide { std.sys.MemFs(), LateLinux("never"), FakeHome("ip -j", []), std.sys.Clock.Test } { assert try_change(some_ways()) != "done" }
+}
+
+test "T11 when the timer ends before the last program of a change, nothing of the change stays" {
+    provide { std.sys.MemFs(), LateLinux("ip route replace"), FakeHome("", []), std.sys.Clock.Test } {
+        let said = try_change(some_ways())
+        assert said.starts_with("CHANGE_TAKEN_BACK")
+        assert last_place("WAY BACK") > last_place("ip route replace")
+    }
+}
+
+test "T11 when the way back ends between the two last looks, the change does not count as done" {
+    provide { std.sys.MemFs(), LateLinux("--property=ActiveState"), FakeHome("", []), std.sys.Clock.Test } { assert try_change(some_ways()) != "done" }
+}
+
+test "T12 a change that was not finished is taken back before the next one" {
+    provide { std.sys.MemFs(), LateLinux("never"), FakeHome("", []), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(BACK) ?? ()
+        std.sys.write_text(ARMED, std.json.encode(Armed { id: "x", kind: "routes", time: 1 })) ?? ()
+        let _ = apply_text(std.json.encode(two_others()))
+        assert place_of("WAY BACK") < place_of("nft -f")
+    }
+}
+
+test "T9 another change of the same kind is not refused because an earlier one failed" {
+    let w = two_others()
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("wg syncconf", []), std.sys.Clock.Test } {
+        assert apply_text(std.json.encode(w)).starts_with("CHANGE_TAKEN_BACK the change to the tunnel")
+        std.sys.write_text("/calls", "") ?? ()
+        // The owner removes a machine, so its key must leave the tunnel.
+        let _ = w.others.pop()?
+        assert !apply_text(std.json.encode(w)).contains("the same change")
+    }
+}
+
+test "I4 a range that no pod can use is refused" {
+    let w = two_others()
+    w.others.clear()
+    w.cluster = "224.0.0.0/8"
+    w.range = "224.0.1.0/24"
+    assert cause_of(w) != "accepted"
+}
+
+test "I4 a route to one address inside the range of the pods is noticed" {
+    // `ip -j` writes a route to one address without /32.
+    let p = seen("", "", ",{\"dst\":\"10.42.5.7\",\"dev\":\"tun0\",\"flags\":[]}", "", "")?
+    let said = try {
+        refuse_used_range(p, two_others())?
+        "accepted"
+    } catch { Refused { cause, .. } => cause }
+    assert said.contains("tun0")
+}
+
+test "I5 a range of IPv6 is refused with a reason that names IPv6" {
+    let w = two_others()
+    w.cluster = "fd00:42::/56"
+    assert cause_of(w) != "accepted"
+    assert cause_of(w).contains("IPv6")
+}
+
+test "I7 a damaged wanted state gives no address" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(DATA) ?? ()
+        std.sys.write_text(WANTED, "{\"v\":1,\"range\":\"10.42.0.0/24; flush ruleset\",\"cluster\":\"10.42.0.0/16\"}") ?? ()
+        assert answer(a_call("ADD", "aaaa")).starts_with("50 ")
+        std.sys.write_text(WANTED, "{") ?? ()
+        assert answer(a_call("ADD", "aaaa")).starts_with("50 ")
+        assert calls().is_empty() && used().is_empty()
+    }
+}
+
+test "I7 P6 an address file that was cut off keeps its address until it is cleaned up" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(PODS) ?? ()
+        // The clock of a test begins at 0. A real one is far from the time 0 of a damaged file.
+        std.sys.Clock.Test.advance(std.time.millis(3_600_000))
+        std.sys.write_text("$PODS/10.42.0.2", "") ?? ()
+        assert answer(a_call("ADD", "aaaa")).contains("10.42.0.3/24")
+        assert free_left_over([])? == ["10.42.0.2"]
+        assert used() == ["10.42.0.3"]
+    }
+}
+
+test "P2 P3 a full range never gives the first two addresses or the last one" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(DATA) ?? ()
+        let w = two_others()
+        w.range = "10.42.0.0/30"
+        std.sys.write_text(WANTED, std.json.encode(w)) ?? ()
+        assert answer(a_call("ADD", "a1")).contains("10.42.0.2/30")
+        assert answer(a_call("ADD", "a2")).contains("NO_ADDRESS_LEFT")
+        assert used() == ["10.42.0.2"]
+    }
+}
+
+test "P4 P8 removing one interface keeps the other one and other pods" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        let second = a_call("ADD", "aaaa")
+        second.device = "eth1"
+        assert answer(a_call("ADD", "aaaa")).contains("10.42.0.2/24")
+        assert answer(second).contains("10.42.0.3/24")
+        assert answer(a_call("ADD", "bbbb")).contains("10.42.0.4/24")
+        for _ in 0..2 { assert answer(a_call("DEL", "aaaa")) == "" }
+        assert used() == ["10.42.0.3", "10.42.0.4"]
+    }
+}
+
+test "P11 after a new range, old addresses stay written down and new pods get one of the new range" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        assert answer(a_call("ADD", "aaaa")).contains("10.42.0.2/24")
+        let w = two_others()
+        w.range = "10.42.9.0/24"
+        std.sys.write_text(WANTED, std.json.encode(w)) ?? ()
+        assert answer(a_call("ADD", "bbbb")).contains("10.42.9.2/24")
+        assert used() == ["10.42.0.2", "10.42.9.2"]
+    }
+}
+
+test "P13 cleaning up with an empty list frees everything" {
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        for id in ["aaaa", "bbbb"] { assert answer(a_call("ADD", id)).contains("\"ips\"") }
+        let c = a_call("GC", "")
+        c.text = "{\"cniVersion\":\"1.1.0\",\"name\":\"vas\",\"cni.dev/valid-attachments\":[]}"
+        assert answer(c) == "" && used().is_empty()
+    }
+}
+
+test "I6 an answer in version 0.4.0 has the field that this version asks for" {
+    // Until 0.4.0 the standard asks for `version` with each address. From 1.0.0 on it is gone.
+    provide { std.sys.MemFs(), FakeLinux([]), std.sys.Clock.Test } {
+        let c = a_call("ADD", "aaaa")
+        c.text = "{\"cniVersion\":\"0.4.0\",\"name\":\"vas\",\"type\":\"vas\"}"
+        assert answer(c).contains("\"version\":\"4\"")
+    }
+}
