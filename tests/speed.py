@@ -12,7 +12,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
 from cluster import start, web  # noqa: E402
-from lab import Failed, main, say, until  # noqa: E402
+from lab import Failed, main, say, sh, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
 MB = 1_000_000
@@ -55,6 +55,10 @@ def clean(lab):
     for m in lab.machines:
         m.run("systemctl disable --now vas; ip link del vas0; ip link del vas-wg; nft delete table ip vas; rm -rf /etc/cni/net.d /opt/cni/bin /var/lib/vas /run/vas", check=False)
         m.run("sh /usr/local/bin/k3s-uninstall.sh || sh /usr/local/bin/k3s-agent-uninstall.sh", check=False, timeout=300)
+    # WireGuard counts its peers from the start of its module, and the number chooses the processor. So
+    # each candidate starts with a new module. Boxes share the module of the computer.
+    for run in ([m.run for m in lab.machines] if lab.kind == "vm" else [sh]):
+        until("WireGuard starts from the beginning", lambda: run("modprobe -r wireguard && ! test -e /sys/module/wireguard && modprobe wireguard && echo done"), 60, 2)
 
 
 def flannel(lab):

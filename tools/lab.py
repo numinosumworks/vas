@@ -94,7 +94,8 @@ class Machine:
         self.run(f"mkdir -p $(dirname {path}) && cat > {path} && chmod {mode} {path}", input=text)
 
     def kubectl(self, args, input=None, check=True, timeout=120):
-        return self.run(f"k3s kubectl {args}", input=input, check=check, timeout=timeout)
+        # With its own cache, so a new file in /root comes from the program that is tested.
+        return self.run(f"k3s kubectl --cache-dir=/run/lab-kubectl {args}", input=input, check=check, timeout=timeout)
 
     def get(self, args):
         return json.loads(self.kubectl(f"get {args} -o json"))

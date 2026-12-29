@@ -59,6 +59,14 @@ def picture(m):
     return {"rules": rules(m), "network": network(m), "files": files(m)}
 
 
+def double_rules(m, before):
+    """The rules of portmap that are there more often than before, each one exactly the same as another."""
+    if not any("CNI-HOSTPORT" in x for x in rules(m) - before):
+        return []
+    found = collections.Counter(x for x in m.run("iptables -w -t nat -S").splitlines() if x.startswith("-A") and re.search(r"CNI-HOSTPORT-(DNAT|MASQ|SETMARK)", x))
+    return [x for x, n in found.items() for _ in range(n - 1)]
+
+
 def difference(before, now):
     lines = [f"rule gone: {k}" for k in (before["rules"] - now["rules"])] + [f"rule new: {k}" for k in (now["rules"] - before["rules"])]
     lines += [f"file gone: {x}" for x in set(before["files"]) - set(now["files"])] + [f"file new: {x}" for x in set(now["files"]) - set(before["files"])]
@@ -182,6 +190,12 @@ def test(lab):
     until("the way back ended", lambda: a.run("ls /usr/local/lib/vas/back/switch.done", check=False), 600, 3)
     back_to_flannel(a, "after losing power in the switch")
     say("PASS the machine lost power in the switch, and went back to Flannel by itself")
+    # portmap of k3s looks for its rules and then adds them, without a lock. Two pods that start together
+    # after a boot can both add one. Only such a second rule is removed here, and it is shown. The
+    # comparison at the end stays exact.
+    for rule in double_rules(a, before["m1"]["rules"]):
+        say(f"after the boot this rule of portmap was there twice: {rule}")
+        a.run(f"iptables -w -t nat {rule.replace('-A', '-D', 1)}")
 
     # A switch whose check fails, because a program that Vas needs is broken.
     a.run("cp -a /usr/bin/wg /root/wg && rm /usr/bin/wg && printf '#!/bin/sh\\n[ \"$1\" = --version ]\\n' > /usr/bin/wg && chmod 755 /usr/bin/wg")

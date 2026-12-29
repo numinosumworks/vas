@@ -73,8 +73,9 @@ nft delete table ip vas 2> /dev/null
 for device in vas0 vas-wg; do ip link del "$device" 2> /dev/null; done
 start_k3s "$unit"
 renew_pods vas
-# Flannel does not know the devices that Vas made, and one can outlive its pod.
-sed -n 's/.*"device":"\(vas[0-9a-f]*\)".*/\1/p' /run/vas/pods/* 2> /dev/null | while read -r device; do ip link del "$device" 2> /dev/null; done
+# Flannel does not know the devices that Vas made, and one can outlive its pod. The files end without a
+# new line, so a loop with `read` would miss the last name.
+for device in $(sed -n 's/.*"device":"\(vas[0-9a-f]*\)".*/\1/p' /run/vas/pods/* 2> /dev/null); do ip link del "$device" 2> /dev/null; done
 rm -rf /run/vas/pods /run/vas/last /run/vas/state.json /run/vas/homes.json /run/vas/checks.json
 systemctl start --no-block vas
 "#
@@ -174,6 +175,8 @@ subjects: [{kind: ServiceAccount, name: vas, namespace: vas-system}]
 fn kubectl(args: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
     let all: Vec<str> = ["kubectl"]
     for a in args { all.push(a.clone()) }
+    // Without this it leaves files in the home folder of the owner. `uninstall` removes /run/vas.
+    all.push("--cache-dir=/run/vas/kubectl")
     run_for("k3s", all, KUBECTL_NS) catch { Refused { .. } => fail unreachable("k3s does not answer to kubectl ${args[0]}") }
 }
 
