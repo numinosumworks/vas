@@ -11,3 +11,4 @@ Each one needs the rule number, the reason and when it will be looked at again.
 | Rule | Exception | Reason | Looked at again |
 |---|---|---|---|
 | L1 | Vas calls the programs `ip`, `nft`, `wg` and `arping` | Blood has no package that changes the network settings of Linux. See [decision 0001](docs/adr/0001-use-the-tools-of-linux.md) | Before the first release, and when Blood has such a package |
+| G1 | The [first version](docs/plans/first-version.md) is built directly on the owner's Mac | Local development by the owner | When the first version is done |

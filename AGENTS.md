@@ -1,6 +1,6 @@
 # Instructions for agents
 
-The owner approved [the design](docs/design.md) of Vas. **Do not write product code yet.** That waits for a build plan that the owner approves. The first step is the throwaway test in its build order. The other projects come first. Start only when the owner says so.
+The owner approved [the design](docs/design.md) of Vas, and [the assignment](docs/plans/first-version.md) for building the first version. The assignment says what is already decided, what you may do without asking, and what you never do. If `docs/plans/progress.md` exists, read it first and continue from there.
 
 Rule numbers such as G2 refer to the [shared rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). Exceptions are in [RULES.md](RULES.md).
 
