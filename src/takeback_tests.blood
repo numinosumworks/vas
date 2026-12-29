@@ -13,7 +13,7 @@ layer FakeLinux(broken: Vec<str>): std.sys.Process needs { std.sys.Fs } {
         let works = !is_off && !broken.any({ b => line.contains(b) })
         // What systemd does when the way back is started.
         if works && line == "systemctl start vas-takeback.service" && std.sys.Fs.exists(ARMED)? { std.sys.Fs.rename(ARMED, TAKEN_BACK)? }
-        let said = if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback.timer" { "active\n" } else { "" }
+        let said = if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback.timer" { "active\n" } else if line.starts_with("arping -D") { std.sys.Fs.read_text("/answers") ?? "" } else if line.starts_with("arping -c 1") && there("/router") { "reply" } else { "" }
         std.sys.Output { status: .Code { code: if works { 0 } else { 1 } }, stdout: if works { said } else { "" }, stderr: "" }
     }
     fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }

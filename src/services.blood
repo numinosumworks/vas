@@ -1,0 +1,133 @@
+namespace vas
+
+/// The addresses of the home network that apps may use. Both ends belong to it.
+@derive(std.Json, std.Eq)
+struct HomeRange { first: str, last: str }
+
+const MOST_ADDRESSES: u32 = 256
+const HOME_LEASE: str = "home-"
+
+/// Whether an address is inside the range of the owner. Everything that wants to use a home address
+/// asks here, whoever it is for.
+fn HomeRange.allows(r: HomeRange, address: str) -> bool {
+    let .Some(first) = parse_address(r.first) else { return false }
+    let .Some(last) = parse_address(r.last) else { return false }
+    let .Some(one) = parse_address(address) else { return false }
+    is_home_address(first) && is_home_address(last) && last >= first && last - first < MOST_ADDRESSES && one >= first && one <= last
+}
+
+fn HomeRange.all(r: HomeRange) -> Vec<str> {
+    let found: Vec<str> = []
+    let first = parse_address(r.first) ?? 0
+    for n in 0..MOST_ADDRESSES { if r.allows(address_text(first + n)) { found.push(address_text(first + n)) } }
+    found
+}
+
+fn lease_of(address: str) -> str { "$HOME_LEASE${address.replace(".", "-")}" }
+
+@derive(std.Json)
+struct ServiceMeta { name: str, @std.Json(rename: "namespace") space: str, uid: str = "", creationTimestamp: str = "", resourceVersion: str = "" }
+@derive(std.Json)
+struct ServiceSpec {
+    @std.Json(rename: "type")
+    kind: str = "",
+    externalTrafficPolicy: str = "",
+    loadBalancerClass: str = "",
+    loadBalancerIP: str = "",
+}
+@derive(std.Json)
+struct Ingress { ip: str = "" }
+@derive(std.Json)
+struct LoadBalancer { ingress: Vec<Ingress> = [] }
+@derive(std.Json)
+struct ServiceStatus { loadBalancer: LoadBalancer = LoadBalancer {} }
+@derive(std.Json)
+struct Service { metadata: ServiceMeta, spec: ServiceSpec = ServiceSpec {}, status: ServiceStatus = ServiceStatus {} }
+@derive(std.Json)
+struct ServiceList { items: Vec<Service> }
+
+fn Service.address(s: Service) -> str { if s.status.loadBalancer.ingress.is_empty() { "" } else { s.status.loadBalancer.ingress[0].ip.clone() } }
+fn Service.title(s: Service) -> str { "${s.metadata.space}/${s.metadata.name}" }
+
+/// The services that want a home address from Vas, the oldest first. One with another class belongs
+/// to another program.
+fn wanting(list: ServiceList) -> Vec<Service> {
+    let found = list.items.filter { s => s.spec.kind == "LoadBalancer" && s.spec.loadBalancerClass == "" && is_machine_name(s.metadata.name) && is_machine_name(s.metadata.space) }
+    found.sort_by { a, b => "${a.metadata.creationTimestamp} ${a.metadata.uid}".cmp("${b.metadata.creationTimestamp} ${b.metadata.uid}") }
+    found
+}
+
+/// Which address a service gets, and what stands in the way of the others.
+struct Given { service: Service, address: str }
+struct Choice { given: Vec<Given> = [], faults: Vec<Fault> = [] }
+
+/// Chooses an address for each service that has none that it can keep. `in_use` are addresses that
+/// another device on the home network has.
+fn choose_addresses(services: Vec<Service>, range: HomeRange, in_use: Vec<str>) -> Choice {
+    let c = Choice {}
+    let used: Vec<str> = []
+    let open: Vec<Service> = []
+    for s in services {
+        let has = s.address()
+        let asks = s.spec.loadBalancerIP.clone()
+        if range.allows(has) && !used.contains(has) && !in_use.contains(has) && (asks == "" || asks == has) { used.push(has) } else { open.push(s.clone()) }
+    }
+    for s in open {
+        let asks = s.spec.loadBalancerIP.clone()
+        let title = s.title()
+        if asks != "" {
+            if !range.allows(asks) {
+                c.faults.push(Fault { code: "BAD_INPUT", machine: "", cause: "the service $title asks for an address outside the range of the owner" })
+            } else if used.contains(asks) {
+                c.faults.push(Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the service $title asks for $asks, and another service has it" })
+            } else if in_use.contains(asks) {
+                c.faults.push(Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the service $title asks for $asks, and another device has it" })
+            } else {
+                used.push(asks.clone())
+                c.given.push(Given { service: s.clone(), address: asks })
+            }
+            continue
+        }
+        let free = range.all().find({ a => !used.contains(a) && !in_use.contains(a) })
+        if free is .Some(address) {
+            used.push(address.clone())
+            c.given.push(Given { service: s.clone(), address })
+        } else {
+            c.faults.push(Fault { code: "NO_ADDRESS_LEFT", machine: "", cause: "the service $title gets no address, because all ${range.all().len()} are in use" })
+        }
+    }
+    c
+}
+
+@derive(std.Json)
+struct SliceMeta { @std.Json(rename: "namespace") space: str, labels: Map<str, str> = Map.new() }
+@derive(std.Json, Copy)
+struct Conditions { ready: Option<bool> = .None }
+@derive(std.Json)
+struct Endpoint { nodeName: str = "", conditions: Conditions = Conditions {} }
+@derive(std.Json)
+struct Slice { metadata: SliceMeta, endpoints: Option<Vec<Endpoint>> = .None }
+@derive(std.Json)
+struct SliceList { items: Vec<Slice> }
+
+/// The machines that can hold the address of a service. With `externalTrafficPolicy: Local` those are
+/// only machines with a pod that is ready.
+fn able(s: Service, slices: SliceList, machines: Vec<str>) -> Vec<str> {
+    if s.spec.externalTrafficPolicy != "Local" { return machines.clone() }
+    let found: Vec<str> = []
+    for one in slices.items {
+        if one.metadata.space != s.metadata.space || one.metadata.labels.get_cloned("kubernetes.io/service-name") != .Some(s.metadata.name.clone()) { continue }
+        for e in one.endpoints ?? [] { if (e.conditions.ready ?? true) && machines.contains(e.nodeName) && !found.contains(e.nodeName) { found.push(e.nodeName.clone()) } }
+    }
+    found
+}
+
+/// The order in which machines take an address over. It differs for each address, so that not one
+/// machine gets all of them. The one that had it last comes last, because it probably failed.
+fn turns(address: str, machines: Vec<str>, last: str, next: str) -> Vec<str> {
+    let order = machines.clone()
+    order.sort_by { a, b => "${turn_group(a, last, next)}${sha256_hex("$address $a")}".cmp("${turn_group(b, last, next)}${sha256_hex("$address $b")}") }
+    order
+}
+
+fn turn_group(m: str, last: str, next: str) -> u64 { if m == next { 0 } else if m == last { 2 } else { 1 } }

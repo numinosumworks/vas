@@ -28,6 +28,7 @@ layer ClusterHttp(access: Access): Cluster needs { http.Client } {
             let request = match method {
                 "GET" => http.ClientRequest.get(url),
                 "POST" => http.ClientRequest.post(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(body)),
+                "PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/merge-patch+json")?.with_bytes_body(std.bytes.of_str(body)),
                 _ => http.ClientRequest.put(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(body)),
             }
             let sent = request.with_bearer(access.token)?.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 4000, total_ms: 5000, idle_ms: 4000 }).with_max_response_bytes(MOST_ANSWER)
@@ -74,6 +75,7 @@ struct WriteMeta {
     /// Changes with every write, so that two machines cannot overwrite each other.
     @std.Json(omit_empty)
     resourceVersion: str = "",
+    annotations: Map<str, str> = Map.new(),
 }
 
 @derive(std.Json)
@@ -86,6 +88,9 @@ struct LeaseSpec {
 }
 
 @derive(std.Json)
+struct LeaseList { items: Vec<Lease> }
+
+@derive(std.Json)
 struct Lease { apiVersion: str = "coordination.k8s.io/v1", kind: str = "Lease", metadata: WriteMeta, spec: LeaseSpec = LeaseSpec {} }
 
 /// When this machine first saw a version of a lease, by its own clock. The clocks of two machines can
@@ -95,9 +100,16 @@ struct Seen { version: str, since: u64 }
 
 const LEASES: str = "/apis/coordination.k8s.io/v1/namespaces/vas-system/leases"
 
-fn lease_text(name: str, version: str, holder: str, seconds: u64) -> str needs { std.sys.Clock } {
+/// The machine that the owner or an agent wants as the next holder.
+const NEXT: str = "vas/next"
+
+fn lease_text(name: str, version: str, holder: str, seconds: u64) -> str needs { std.sys.Clock } { lease_with(name, version, holder, seconds, "") }
+
+fn lease_with(name: str, version: str, holder: str, seconds: u64, next: str) -> str needs { std.sys.Clock } {
+    let annotations: Map<str, str> = Map.new()
+    if next != "" { annotations.insert(NEXT.clone(), next.clone()) }
     let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 }).replace("Z", ".000000Z")
-    std.json.encode(Lease { metadata: WriteMeta { name: name.clone(), space: SPACE, resourceVersion: version.clone() }, spec: LeaseSpec { holderIdentity: holder.clone(), leaseDurationSeconds: seconds, renewTime: now } })
+    std.json.encode(Lease { metadata: WriteMeta { name: name.clone(), space: SPACE, resourceVersion: version.clone(), annotations }, spec: LeaseSpec { holderIdentity: holder.clone(), leaseDurationSeconds: seconds, renewTime: now } })
 }
 
 /// Takes or renews a lease for `me`. Returns whether this machine holds it now. `memory` is a folder

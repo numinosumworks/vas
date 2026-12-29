@@ -51,6 +51,7 @@ struct Keeper {
 }
 
 /// What is true for one address now.
+@derive(Copy)
 struct View {
     /// A service has this address.
     wanted: bool,
@@ -65,6 +66,10 @@ struct View {
     /// The router answers this machine.
     router: bool = false,
 }
+
+/// Why a machine wants the promises of the others.
+@derive(Copy, std.Eq, std.Show)
+enum Purpose { Keep, Take }
 
 @derive(Copy, std.Eq, std.Show)
 enum Step { Nothing, Renew, Release, LetGo, AskToKeep, AskToTake, Take }
@@ -87,15 +92,15 @@ fn Keeper.saw(mut k: Keeper, address: str, version: str, holder: str, now: u64) 
 }
 
 /// Whether this machine promises the address to `from`. `server` says that the control server answers.
-fn Keeper.promise(mut k: Keeper, from: str, address: str, to_keep: bool, server: bool, now: u64) -> bool {
+fn Keeper.promise(mut k: Keeper, from: str, address: str, purpose: Purpose, server: bool, now: u64) -> bool {
     // Whoever reaches the control server can take over, so the other one must let go.
-    if now < k.quiet_until || to_keep && server { return false }
+    if now < k.quiet_until || purpose == .Keep && server { return false }
     let i = k.place(address)
     if k.books[i].until > now && from != k.me { return false }
     if k.books[i].to_until > now && k.books[i].to != from {
         // A machine that does not hold the address can take back what it promised itself, because only
         // it knows about that. Without this, two machines could wait for each other for ever.
-        let gives_way = k.books[i].to == k.me && (to_keep || from < k.me)
+        let gives_way = k.books[i].to == k.me && (purpose == .Keep || from < k.me)
         if !gives_way { return false }
         k.books[i].got = k.books[i].got.filter { g => g.from != k.me }
     }

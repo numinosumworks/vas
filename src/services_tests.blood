@@ -1,0 +1,85 @@
+namespace vas
+
+fn service(name: str, address: str, more: str) -> str {
+    let status = if address == "" { "" } else { "\"ingress\":[{\"ip\":\"$address\",\"ipMode\":\"VIP\"}]" }
+    "{\"metadata\":{\"name\":\"$name\",\"namespace\":\"web\",\"uid\":\"$name\",\"creationTimestamp\":\"2026-12-29T10:00:00Z\",\"resourceVersion\":\"7\"},\"spec\":{\"type\":\"LoadBalancer\"$more},\"status\":{\"loadBalancer\":{$status}}}"
+}
+
+fn services(all: Vec<str>) -> Vec<Service> fails { std.json.Bad } { wanting(std.json.decode<ServiceList>("{\"items\":[${std.text.join(all, ",")}]}")?) }
+
+fn small() -> HomeRange { HomeRange { first: "192.168.77.240", last: "192.168.77.242" } }
+
+fn chosen(c: Choice) -> str { std.text.join(c.given.map { g => "${g.service.metadata.name} ${g.address}" }, ", ") }
+
+test "each service gets its own address, and keeps the one that it has" {
+    let c = choose_addresses(services([service("b", "", ""), service("a", "", ""), service("c", "192.168.77.240", "")])?, small(), [])
+    assert chosen(c) == "a 192.168.77.241, b 192.168.77.242" && c.faults.is_empty()
+}
+
+test "a service without a free address is named, and the others keep theirs" {
+    let c = choose_addresses(services([service("a", "", ""), service("b", "", ""), service("c", "", ""), service("d", "", "")])?, small(), [])
+    assert c.given.len() == 3 && c.faults.len() == 1 && c.faults[0].code == "NO_ADDRESS_LEFT" && c.faults[0].cause.contains("web/d")
+}
+
+test "an address outside the range is never given, whoever asks for it" {
+    for address in ["192.168.77.1", "192.168.77.239", "192.168.77.243", "10.42.0.1", "0.0.0.0", "192.168.77.0240", "192.168.77.240/24", "192.168.77.240; reboot", "::1"] {
+        assert !small().allows(address)
+        // One that somebody wrote in the status by hand is replaced.
+        assert chosen(choose_addresses(services([service("a", address, "")])?, small(), [])) == "a 192.168.77.240"
+        let c = choose_addresses(services([service("a", "", ",\"loadBalancerIP\":\"$address\"")])?, small(), [])
+        assert c.given.is_empty() && c.faults[0].code == "BAD_INPUT"
+    }
+    assert small().allows("192.168.77.240") && small().allows("192.168.77.242")
+}
+
+test "a range that is too large, turned around or not at home allows nothing" {
+    for (first, last) in [("192.168.0.0", "192.168.77.240"), ("192.168.77.242", "192.168.77.240"), ("127.0.0.1", "127.0.0.5"), ("224.0.0.1", "224.0.0.9"), ("", ""), ("192.168.77.240", "")] {
+        let r = HomeRange { first: first.clone(), last: last.clone() }
+        assert !r.allows(first) && !r.allows("192.168.77.240") && r.all().is_empty()
+    }
+}
+
+test "an address that another device has is replaced by the next one" {
+    let c = choose_addresses(services([service("a", "192.168.77.240", "")])?, small(), ["192.168.77.240"])
+    assert chosen(c) == "a 192.168.77.241"
+}
+
+test "two services never keep the same address" {
+    let c = choose_addresses(services([service("b", "192.168.77.240", ""), service("a", "192.168.77.240", "")])?, small(), [])
+    assert chosen(c) == "b 192.168.77.241"
+}
+
+test "a service can ask for an address inside the range" {
+    let wish = ",\"loadBalancerIP\":\"192.168.77.242\""
+    assert chosen(choose_addresses(services([service("a", "192.168.77.240", wish)])?, small(), [])) == "a 192.168.77.242"
+    let c = choose_addresses(services([service("a", "192.168.77.242", ""), service("b", "", wish)])?, small(), [])
+    assert c.given.is_empty() && c.faults[0].code == "ADDRESS_IN_USE"
+}
+
+test "services of another kind or another class are left alone" {
+    let other = service("x", "", ",\"loadBalancerClass\":\"example.com/other\"")
+    let plain = service("y", "", "").replace("LoadBalancer\"", "ClusterIP\"")
+    assert services([other, plain])?.is_empty()
+}
+
+test "only a machine with a ready pod can hold an address with the policy Local" {
+    let slices = std.json.decode<SliceList>("{\"items\":[{\"metadata\":{\"namespace\":\"web\",\"labels\":{\"kubernetes.io/service-name\":\"a\"}},\"endpoints\":[{\"nodeName\":\"m2\",\"conditions\":{\"ready\":true}},{\"nodeName\":\"m3\",\"conditions\":{\"ready\":false}},{\"nodeName\":\"m9\",\"conditions\":{}}]},{\"metadata\":{\"namespace\":\"web\",\"labels\":{\"kubernetes.io/service-name\":\"b\"}},\"endpoints\":null}]}")?
+    let all: Vec<str> = ["m1", "m2", "m3"]
+    assert able(services([service("a", "", ",\"externalTrafficPolicy\":\"Local\"")])?[0], slices, all) == ["m2"]
+    assert able(services([service("b", "", ",\"externalTrafficPolicy\":\"Local\"")])?[0], slices, all).is_empty()
+    assert able(services([service("a", "", ",\"externalTrafficPolicy\":\"Cluster\"")])?[0], slices, all) == all
+}
+
+test "all machines work out the same order, and the last holder comes last" {
+    let order = turns("192.168.77.240", ["m1", "m2", "m3"], "", "")
+    assert order == turns("192.168.77.240", ["m3", "m1", "m2"], "", "") && order.len() == 3
+    assert turns("192.168.77.240", ["m1", "m2", "m3"], order[0], "")[2] == order[0]
+    assert turns("192.168.77.240", ["m1", "m2", "m3"], order[0], order[2])[0] == order[2]
+    let firsts: Set<str> = Set.new()
+    for n in 0..30u32 { let _ = firsts.insert(turns("192.168.77.${n + 100}", ["m1", "m2", "m3"], "", "")[0].clone()) }
+    assert firsts.len() == 3
+}
+
+test "the name of a lease comes from its address" {
+    assert lease_of("192.168.77.240") == "home-192-168-77-240"
+}

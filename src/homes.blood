@@ -1,0 +1,458 @@
+namespace vas
+
+/// What the owner decided for all machines. It is stored on each machine and not in the cluster, and
+/// machines tell each other the newest one through the tunnel.
+@derive(std.Json, std.Eq)
+struct Shared {
+    v: u64 = 1,
+    /// Grows with every decision, so that the newest one is known.
+    epoch: u64 = 0,
+    first: str = "",
+    last: str = "",
+    paused: bool = false,
+}
+
+const SHARED: str = "/var/lib/vas/shared.json"
+const HOMES: str = "/run/vas/homes.json"
+const SERVICES: str = "/api/v1/services"
+const SLICES: str = "/apis/discovery.k8s.io/v1/endpointslices"
+/// Only the administrator of a machine can use such a low port, and the firewall table of Vas lets it
+/// in only from the tunnel.
+const PEER_PORT: u16 = 983
+const MOST_MESSAGE: u64 = 60_000
+const MOST_EPOCH: u64 = 1_000_000_000_000
+/// How often this machine looks at the cluster.
+const LOOK: u64 = 2_000_000_000
+/// How long an address that another device has is not used.
+const BUSY: u64 = 120_000_000_000
+
+/// An address that another device answers for.
+@derive(std.Json)
+struct Busy { address: str, mac: str }
+
+/// What one machine tells another: a question, an answer, or only what is new.
+@derive(std.Json)
+struct Talk {
+    v: u64 = 1,
+    shared: Shared,
+    /// The time of the question by the clock of the machine that asks. The answer repeats it.
+    sent: u64 = 0,
+    keep: Vec<str> = [],
+    take: Vec<str> = [],
+    yes: Vec<str> = [],
+    busy: Vec<Busy> = [],
+}
+
+@derive(std.Json, std.Eq)
+struct Home1 { address: str, service: str, holder: str, here: bool }
+
+/// What `addresses` shows.
+@derive(std.Json)
+struct HomeState { v: u64 = 1, first: str = "", last: str = "", paused: bool = false, addresses: Vec<Home1> = [], faults: Vec<Fault> = [] }
+
+struct Held { version: str, holder: str, next: str }
+
+/// Everything the loop remembers between two rounds.
+struct Homes {
+    keeper: Keeper,
+    shared: Shared,
+    server: bool = false,
+    looked: u64 = 0,
+    nodes: Vec<str> = [],
+    services: Vec<Service> = [],
+    slices: SliceList = SliceList { items: [] },
+    leases: Map<str, Held> = Map.new(),
+    /// Addresses of other devices, until when, and the name of the device.
+    busy: Map<str, (u64, str)> = Map.new(),
+    /// How often an address must still be announced quickly, and when the next time is.
+    announce: Map<str, (u64, u64)> = Map.new(),
+    /// Until when Linux has each address on the bridge.
+    shown: Map<str, u64> = Map.new(),
+    faults: Vec<Fault> = [],
+}
+
+fn read_shared() -> Shared needs { std.sys.Fs } { std.json.decode<Shared>(std.sys.Fs.read_text(SHARED) ?? "") ?? Shared {} }
+
+fn Shared.range(s: Shared) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
+
+/// Whether `b` is newer than `a`. When two have the same number, all machines choose the same one,
+/// and an emergency stop wins.
+fn is_newer(a: Shared, b: Shared) -> bool {
+    if b.epoch > MOST_EPOCH { return false }
+    if a.epoch != b.epoch { return b.epoch > a.epoch }
+    if a.paused != b.paused { return b.paused }
+    "${b.first} ${b.last}".cmp("${a.first} ${a.last}") == .Greater
+}
+
+/// Remembers a newer decision, also for the next start.
+fn Homes.learn(mut h: Homes, s: Shared) needs { std.sys.Fs } {
+    if !is_newer(h.shared, s) { return }
+    write_private(SHARED, std.json.encode(s)) catch { Refused { .. } => return }
+    h.shared = s.clone()
+}
+
+/// Reads a message from the machine `from`, and returns the answer, or nothing.
+fn Homes.hear(mut h: Homes, from: str, text: str, now: u64) -> str needs { std.sys.Fs } {
+    let t = std.json.decode<Talk>(text) catch { std.json.Bad { .. } => return "" }
+    h.learn(t.shared)
+    let range = h.shared.range()
+    for b in t.busy { if range.allows(b.address) && is_mac(b.mac) { h.busy.insert(b.address.clone(), (now + BUSY, b.mac.clone())) } }
+    for a in t.yes { if range.allows(a) { h.keeper.receive(from, a, t.sent, now) } }
+    let yes: Vec<str> = []
+    for a in t.keep { if range.allows(a) && h.keeper.promise(from, a, .Keep, h.server, now) { yes.push(a.clone()) } }
+    for a in t.take { if range.allows(a) && h.keeper.promise(from, a, .Take, h.server, now) { yes.push(a.clone()) } }
+    if yes.is_empty() { return "" }
+    std.json.encode(Talk { shared: h.shared.clone(), sent: t.sent, yes })
+}
+
+fn is_mac(text: str) -> bool {
+    if text.len() != 17 { return false }
+    for i in 0..17 {
+        let b = text.byte(i)
+        if i % 3 == 2 { if b != ':' { return false } } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Reads services and leases. Returns whether the control server answered everything.
+fn Homes.look(mut h: Homes) -> bool needs { Cluster, std.sys.Clock } {
+    try {
+        let nodes = std.json.decode<NodeList>(read_object(NODES)? ?? "")?
+        let services = wanting(std.json.decode<ServiceList>(read_object(SERVICES)? ?? "")?)
+        let slices = if services.any({ s => s.spec.externalTrafficPolicy == "Local" }) { std.json.decode<SliceList>(read_object(SLICES)? ?? "")? } else { SliceList { items: [] } }
+        let list = std.json.decode<LeaseList>(read_object(LEASES)? ?? "")?
+        let now = std.sys.Clock.now()
+        h.leases = Map.new()
+        for l in list.items { h.leases.insert(l.metadata.name.clone(), Held { version: l.metadata.resourceVersion.clone(), holder: l.spec.holderIdentity.clone(), next: l.metadata.annotations.get_cloned(NEXT) ?? "" }) }
+        h.nodes = nodes.items.map { n => n.metadata.name.clone() }
+        h.services = services
+        h.slices = slices
+        for s in h.services {
+            let address = s.address()
+            if !h.shared.range().allows(address) { continue }
+            let l = h.leases.lookup(lease_of(address)) ?? Held { version: "", holder: "", next: "" }
+            h.keeper.saw(address, l.version, l.holder, now)
+        }
+        // Also addresses that no service has any more, so that they are given back.
+        for i in 0..h.keeper.books.len() {
+            let address = h.keeper.books[i].address.clone()
+            if h.services.any({ s => s.address() == address }) { continue }
+            let l = h.leases.lookup(lease_of(address)) ?? Held { version: "", holder: "", next: "" }
+            h.keeper.saw(address, l.version, l.holder, now)
+        }
+        true
+    } catch {
+        Refused { .. } => false,
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// The name of the device that answers for an address on the home network, or nothing.
+fn who_answers(device: str, address: str) -> str needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.command("arping")
+    for a in ["-D", "-c", "2", "-w", "2", "-I", device.clone(), address.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = PROGRAM_NS
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Refused { code: "PROGRAM_MISSING", cause: "arping is not installed. It is in the package ${package_of("arping")}" } }
+    for line in out.stdout.lines() {
+        if !line.contains("reply from") { continue }
+        let parts = line.split("[")
+        if parts.len() > 1 { return std.text.ascii_lower_str(parts[1].split("]")[0]) }
+        return "unknown"
+    }
+    // Without an answer `arping` ends with 0. Anything else means that it could not ask.
+    if out.status != (.Code { code: 0 }) { fail Refused { code: "SYSTEM_FAILED", cause: "`arping` could not ask for $address" } }
+    ""
+}
+
+/// Asks for several addresses at the same time. An address that could not be asked for counts as in use.
+fn who_answer(device: str, addresses: Vec<str>) -> Vec<str> needs { std.sys.Process, std.tasks.Tasks } {
+    std.tasks.par_map(addresses, { a => who_answers(device, a) catch { Refused { .. } => "unknown" } })
+}
+
+/// Whether this name belongs to another machine of the cluster. Then the address moves between
+/// machines, and no other device has it.
+fn is_machine_mac(w: Wanted, mac: str) -> bool needs { std.sys.Process } {
+    w.others.any({ o => (run("ip", ["-4", "neigh", "show", "to", o.address.clone()]) ?? "").contains(" lladdr $mac") })
+}
+
+fn Homes.next_of(h: Homes, address: str) -> str {
+    let l = h.leases.lookup(lease_of(address))
+    if l is .Some(x) { x.next.clone() } else { "" }
+}
+
+/// Writes the lease of an address, when it is still as this machine saw it last.
+fn Homes.write_lease(h: Homes, i: u64, holder: str, next: str) -> bool needs { Cluster, std.sys.Clock } fails { Refused } {
+    let b = h.keeper.books[i].clone()
+    let name = lease_of(b.address)
+    if b.version == "" { return write_object("POST", LEASES, lease_with(name, "", holder, 15, next))? }
+    write_object("PUT", "$LEASES/$name", lease_with(name, b.version, holder, 15, next))?
+}
+
+/// Takes the address off this machine. It is gone only when Linux says so.
+fn Homes.remove(mut h: Homes, i: u64) -> bool needs { std.sys.Process } {
+    let address = h.keeper.books[i].address.clone()
+    let _ = run("ip", ["addr", "del", "$address/32", "dev", BRIDGE]) ?? ""
+    let left = run("ip", ["-4", "addr", "show", "dev", BRIDGE]) ?? "inet $address/32"
+    if left.contains("inet $address/32") { return false }
+    h.keeper.let_go(i)
+    let _ = h.shown.remove(address)
+    let _ = h.announce.remove(address)
+    true
+}
+
+struct Letter { to: str, text: str }
+
+/// Gives a new service an address. Only one machine does this at a time.
+fn Homes.give(mut h: Homes, w: Wanted, device: str) needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
+    if !take_lease("/run/vas", "vas-addresses", h.keeper.me, 15)? { return }
+    // Another machine can have given addresses since the last look.
+    let text = read_object(SERVICES)? ?? ""
+    let services = wanting(std.json.decode<ServiceList>(text) catch { std.json.Bad { .. } => fail unreachable("the list of services cannot be read") })
+    let given = choose_addresses(services, h.shared.range(), h.busy_now()).given
+    let answers = who_answer(device, given.map { g => g.address.clone() })
+    for n in 0..given.len() {
+        let g = given[n].clone()
+        if answers[n] != "" && !h.keeper.books.any({ b => b.address == g.address && b.holder != "" }) {
+            h.is_busy(w, g.address, answers[n])
+            continue
+        }
+        let body = "{\"metadata\":{\"resourceVersion\":${std.json.encode(g.service.metadata.resourceVersion)}},\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"${g.address}\"}]}}}"
+        let _ = write_object("PATCH", "/api/v1/namespaces/${g.service.metadata.space}/services/${g.service.metadata.name}/status", body)?
+    }
+    give_lease("vas-addresses", h.keeper.me)?
+}
+
+fn Homes.busy_now(h: Homes) -> Vec<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let found: Vec<str> = []
+    for a in h.busy.keys_view() { if (h.busy.get_cloned(a) ?? (0, "")).0 > now { found.push(a.clone()) } }
+    found
+}
+
+fn Homes.is_busy(mut h: Homes, w: Wanted, address: str, mac: str) needs { std.sys.Process, std.sys.Clock } {
+    if is_mac(mac) && !is_machine_mac(w, mac) { h.busy.insert(address.clone(), (std.sys.Clock.now() + BUSY, mac.clone())) }
+}
+
+/// One round: works out the next step for every address, and does it. Returns what other machines must hear.
+fn Homes.round(mut h: Homes, w: Wanted, accepted: Accepted) -> Vec<Letter> needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let me = h.keeper.me.clone()
+    h.learn(read_shared())
+    let range = h.shared.range()
+    let start = std.sys.Clock.now()
+    if start >= h.looked + LOOK || h.looked == 0 {
+        h.looked = start
+        h.server = h.look()
+        // The machines that the owner accepted always count, whatever the cluster says. One that only
+        // the cluster knows counts too, and the last answer stays when the control server is gone.
+        let all: Set<str> = Set.new()
+        for m in accepted.machines { let _ = all.insert(m.name.clone()) }
+        for n in h.nodes { let _ = all.insert(n.clone()) }
+        let _ = all.insert(me.clone())
+        h.keeper.machines = all.len()
+    }
+    h.faults = []
+    let machines: Vec<str> = [me.clone()]
+    for o in w.others { machines.push(o.name.clone()) }
+    let present = read_home()
+    let own = own_beside(present, range.first)
+    let device = if own is .Some(o) { o.device.clone() } else { "" }
+    let holds_any = h.keeper.books.any({ b => b.until > start })
+    let router = !h.server && holds_any && router_answers(present)
+
+    let keep: Vec<str> = []
+    let take: Vec<str> = []
+    let ready: Vec<u64> = []
+    for s in h.services { if range.allows(s.address()) { let _ = h.keeper.place(s.address()) } }
+    for i in 0..h.keeper.books.len() {
+        let address = h.keeper.books[i].address.clone()
+        let service = h.services.find({ s => s.address() == address })
+        let can = if service is .Some(s) { able(s, h.slices, machines) } else { [] }
+        let next = h.next_of(address)
+        let order = turns(address, can, h.keeper.books[i].holder, next)
+        let now = std.sys.Clock.now()
+        let v = View {
+            wanted: service.is_some() && range.allows(address),
+            fits: device != "" && can.contains(me),
+            leaves: device == "" || !can.is_empty() && !can.contains(me) || can.contains(next) && next != me,
+            turn: order.find_index({ m => m == me }) ?? 0,
+            server: h.server,
+            router,
+        }
+        if !v.server && v.router { h.keeper.extend(i, now) }
+        match h.keeper.plan(i, v, now) {
+            .Nothing => {}
+            .Renew => {
+                let is_new = h.keeper.books[i].until <= now
+                // When one write fails, the others would only wait too.
+                let done = h.write_lease(i, me, "") catch { Refused { .. } => {
+                    h.server = false
+                    false
+                } }
+                if done {
+                    h.keeper.wrote(i, now)
+                    if is_new { h.announce.insert(address, (5, now)) }
+                }
+            }
+            .Release => if h.remove(i) { let _ = h.write_lease(i, "", next) ?? false },
+            .LetGo => { let _ = h.remove(i) }
+            .AskToKeep => if h.keeper.promise(me, address, .Keep, false, now) {
+                h.keeper.receive(me, address, now, now)
+                keep.push(address)
+            },
+            .AskToTake => if h.keeper.promise(me, address, .Take, true, now) {
+                h.keeper.receive(me, address, now, now)
+                take.push(address)
+            },
+            .Take => ready.push(i),
+        }
+    }
+    // Nobody may answer for an address before this machine takes it.
+    let answers = who_answer(device, ready.map { i => h.keeper.books[i].address.clone() })
+    for n in 0..ready.len() {
+        let i = ready[n]
+        let address = h.keeper.books[i].address.clone()
+        if answers[n] != "" {
+            h.is_busy(w, address, answers[n])
+            continue
+        }
+        let now = std.sys.Clock.now()
+        // The promises can have ended while this machine asked.
+        if !enough_to_take(h.keeper.promises(i, now), h.keeper.machines) || !h.server { continue }
+        let done = h.write_lease(i, me, "") catch { Refused { .. } => {
+            h.server = false
+            false
+        } }
+        if done {
+            h.keeper.wrote(i, now)
+            h.announce.insert(address, (5, now))
+        }
+    }
+    h.show(present)
+    h.announce_all(device)
+    if h.server && device != "" {
+        let c = choose_addresses(h.services, range, h.busy_now())
+        if range.all().is_empty() {
+            if !h.services.is_empty() { h.faults.push(Fault { code: "NOT_READY", machine: "", cause: "a service asks for a home address, and the owner did not set a range yet" }) }
+        } else {
+            for f in c.faults { h.faults.push(f.clone()) }
+            if !c.given.is_empty() && !h.shared.paused { h.give(w, device) catch { Refused { code, cause } => h.faults.push(Fault { code, machine: "", cause }) } }
+        }
+    } else if !range.all().is_empty() && device == "" {
+        h.faults.push(Fault { code: "NOT_READY", machine: me.clone(), cause: "this machine has no address in the network of the range, so it holds no home address" })
+    }
+    h.save_state()
+    let busy: Vec<Busy> = []
+    for a in h.busy_now() { busy.push(Busy { mac: (h.busy.get_cloned(a) ?? (0, "")).1.clone(), address: a.clone() }) }
+    let text = std.json.encode(Talk { shared: h.shared.clone(), sent: std.sys.Clock.now(), keep, take, busy })
+    let letters: Vec<Letter> = []
+    for o in w.others { if parse_range(o.range) is .Some(r) { letters.push(Letter { to: r.at(1), text: text.clone() }) } }
+    letters
+}
+
+/// The addresses and routes of this machine, without what only changes of the network need.
+fn read_home() -> Present needs { std.sys.Process } {
+    try { read_present(Said { links: "[]", addresses: run("ip", ["-j", "-4", "addr", "show"])?, routes: run("ip", ["-j", "-4", "route", "show", "table", "main"])? })? } catch { Refused { .. } => Present { links: [], addresses: [], routes: [], tunnel: "", table: "" } }
+}
+
+fn router_answers(p: Present) -> bool needs { std.sys.Process } {
+    let .Some(r) = router_of(p) else { return false }
+    (run("arping", ["-c", "1", "-w", "1", "-I", r.device.clone(), r.address.clone()]) ?? "") != ""
+}
+
+/// Gives Linux the addresses that this machine holds, each with its end, and removes all others.
+fn Homes.show(mut h: Homes, p: Present) needs { std.sys.Process, std.sys.Clock } {
+    let there: Vec<str> = []
+    for a in p.addresses { if a.ifname == BRIDGE { for i in a.addr_info { if i.valid_life_time != FOREVER && i.prefixlen == 32 { there.push(i.local.clone()) } } } }
+    for i in 0..h.keeper.books.len() {
+        let b = h.keeper.books[i].clone()
+        let now = std.sys.Clock.now()
+        let left = if b.until > now { (b.until - now) / A_SECOND } else { 0 }
+        if left == 0 { continue }
+        if there.contains(b.address) && h.shown.get_cloned(b.address) == .Some(b.until) { continue }
+        // Without a preferred time Linux never uses it for its own connections.
+        let done = try run("ip", ["addr", "replace", "${b.address}/32", "dev", BRIDGE, "valid_lft", "$left", "preferred_lft", "0"])
+        if done.is_ok() { h.shown.insert(b.address.clone(), b.until) }
+    }
+    let now = std.sys.Clock.now()
+    for address in there {
+        if h.keeper.books.any({ b => b.address == address && b.until > now }) { continue }
+        let _ = run("ip", ["addr", "del", "$address/32", "dev", BRIDGE]) ?? ""
+    }
+}
+
+/// Tells the home network which machine has an address: quickly after it moved, and then now and then.
+fn Homes.announce_all(mut h: Homes, device: str) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if device == "" { return }
+    let now = std.sys.Clock.now()
+    let due: Vec<str> = []
+    for b in h.keeper.books {
+        if b.until <= now { continue }
+        let (left, at) = h.announce.get_cloned(b.address) ?? (0, 0)
+        if now < at { continue }
+        due.push(b.address.clone())
+        h.announce.insert(b.address.clone(), (if left > 0 { left - 1 } else { 0 }, now + (if left > 1 { A_SECOND } else { 30 * A_SECOND })))
+    }
+    let _ = std.tasks.par_map(due, { a => (run("arping", ["-U", "-c", "1", "-w", "1", "-I", device.clone(), a.clone()]) ?? "").len() })
+}
+
+fn Homes.save_state(h: Homes) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let s = HomeState { first: h.shared.first.clone(), last: h.shared.last.clone(), paused: h.shared.paused }
+    for one in h.services {
+        let address = one.address()
+        if !h.shared.range().allows(address) { continue }
+        let book = h.keeper.books.find({ b => b.address == address })
+        let (holder, here) = if book is .Some(b) { (b.holder.clone(), b.until > now) } else { ("", false) }
+        s.addresses.push(Home1 { address, service: one.title(), holder, here })
+    }
+    for f in h.faults { s.faults.push(f.clone()) }
+    for a in h.busy_now() { s.faults.push(Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the device ${(h.busy.get_cloned(a) ?? (0, "")).1} already has the address $a, so Vas does not use it" }) }
+    write_private(HOMES, std.json.encode(s)) ?? ()
+}
+
+/// The other machine that has this address in the tunnel.
+fn peer_at(w: Wanted, address: str) -> str {
+    for o in w.others { if parse_range(o.range) is .Some(r) && r.at(1) == address { return o.name.clone() } }
+    ""
+}
+
+/// Holds home addresses until the owner gives another access to the cluster.
+fn keep_homes(access: Access) needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    let socket = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr.from_bits(0), port: PEER_PORT })?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, socket.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let h = Homes { keeper: keeper("", std.sys.Clock.now()), shared: read_shared() }
+    let events: Vec<std.sys.PollEvent> = []
+    while (read_access() ?? access) == access {
+        let end = std.sys.Clock.now() + A_SECOND
+        let accepted = read_accepted() catch { Refused { .. } => {
+            std.sys.Clock.sleep(std.time.millis(1000))
+            continue
+        } }
+        // Without a saved network there is no bridge yet and nothing to hold.
+        let w = saved_wanted() ?? Wanted { range: "", cluster: "" }
+        h.keeper.me = accepted.me.clone()
+        for l in h.round(w, accepted) { send(socket, l) }
+        while std.sys.Clock.now() < end {
+            let _ = std.sys.Poll.wait(mut poll, mut events, .Some(end - std.num.min(end, std.sys.Clock.now())))?
+            while true {
+                let bytes = std.bytes.Bytes.new()
+                let info = std.sys.Net.recv_from(socket, mut bytes, MOST_MESSAGE) catch { std.sys.IoError { .. } => break }
+                let .V4 { ip, port } = info.addr else { continue }
+                let from = peer_at(w, ip.text())
+                if port != PEER_PORT || from == "" { continue }
+                let answer = h.hear(from, bytes.to_str() ?? "", std.sys.Clock.now())
+                if answer != "" { send(socket, Letter { to: ip.text(), text: answer }) }
+            }
+        }
+    }
+}
+
+/// A message that does not arrive is asked again in the next round.
+fn send(socket: std.os.Fd, l: Letter) needs { std.sys.Net } {
+    let ip = std.sys.Ipv4Addr.from_bits(parse_address(l.to) ?? 0)
+    let _ = std.sys.Net.send_to(socket, .V4 { ip, port: PEER_PORT }, std.bytes.of_str(l.text)) ?? 0
+}

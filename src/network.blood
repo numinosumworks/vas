@@ -129,7 +129,10 @@ fn parts_of(text: str) -> Vec<str> {
 /// The firewall table of Vas, in a form that replaces the one before in a single step.
 fn table_text(w: Wanted) -> str {
     let rules = "  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr ${w.range} ip daddr != ${w.cluster} oifname != \"$BRIDGE\" masquerade\n  }\n"
-    saved_table("table ip vas {\n$rules}\n")
+    // Machines talk to each other on this port, and only through the tunnel. A pod could use the address
+    // of its own machine, so nothing is passed on to this port either.
+    let peers = "  chain input {\n    type filter hook input priority filter; policy accept;\n    iifname != \"$TUNNEL\" udp dport $PEER_PORT drop\n  }\n  chain forward {\n    type filter hook forward priority filter; policy accept;\n    ip daddr ${w.cluster} udp dport $PEER_PORT drop\n  }\n"
+    saved_table("table ip vas {\n$rules$peers}\n")
 }
 
 /// What puts the table back. Only Vas writes in this table, so it is replaced as a whole.

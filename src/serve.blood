@@ -105,11 +105,25 @@ fn accept_waiting(name: str, confirm: str) needs { std.sys.Fs } fails { Refused 
 
 /// The service. It can be stopped at any moment: every change takes itself back.
 fn serve() needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
+    // A change of the network can take minutes, and home addresses must be renewed every few seconds.
+    let _ = all { serve_task(true)?, serve_task(false)? }
+}
+
+fn serve_task(is_homes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
     std.sys.Fs.make_dir_all("/run/vas") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "/run/vas cannot be made" } }
     while true {
         let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
         provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
             provide { ClusterHttp(access.clone()) } {
+                if is_homes {
+                    keep_homes(access) catch { std.sys.IoError { .. } => {
+                        // The pods still need the other task, so this one tries again by itself.
+                        let fault = Fault { code: "SYSTEM_FAILED", machine: "", cause: "UDP port $PEER_PORT cannot be used, so this machine holds no home address" }
+                        write_private(HOMES, std.json.encode(HomeState { faults: [fault] })) ?? ()
+                        std.sys.Clock.sleep(std.time.millis(ROUND_MS))
+                    } }
+                    continue
+                }
                 while (read_access() ?? access) == access {
                     write_private(STATE, std.json.encode(one_round())) ?? ()
                     std.sys.Clock.sleep(std.time.millis(ROUND_MS))
