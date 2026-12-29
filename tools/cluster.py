@@ -14,6 +14,7 @@ UNIT = """[Unit]
 After=network-online.target
 [Service]
 ExecStart=/usr/local/bin/vas serve
+Group=vas
 Restart=always
 RestartSec=1
 [Install]
@@ -30,9 +31,10 @@ def account():
         {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": who},
         {"apiVersion": "v1", "kind": "Secret", "metadata": {**who, "annotations": {"kubernetes.io/service-account.name": "vas"}}, "type": "kubernetes.io/service-account-token"},
         {"apiVersion": f"{RBAC}/v1", "kind": "ClusterRole", "metadata": {"name": "vas"}, "rules": [
-            {"apiGroups": [""], "resources": ["nodes", "services"], "verbs": ["get", "list"]},
+            {"apiGroups": [""], "resources": ["nodes", "pods", "services"], "verbs": ["get", "list"]},
             {"apiGroups": [""], "resources": ["services/status"], "verbs": ["patch"]},
-            {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": ["get", "list"]}]},
+            {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": ["get", "list"]},
+            {"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies"], "verbs": ["get", "list"]}]},
         {"apiVersion": f"{RBAC}/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "vas"}, "roleRef": {"apiGroup": RBAC, "kind": "ClusterRole", "name": "vas"}, "subjects": subject},
         {"apiVersion": f"{RBAC}/v1", "kind": "Role", "metadata": who, "rules": [
             {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list", "create", "update"]},
@@ -47,6 +49,7 @@ def install(lab, program):
         m.put(program, "/usr/local/bin/vas")
         m.run("mkdir -p /opt/cni/bin /var/lib/vas && chmod 700 /var/lib/vas && ln -s /usr/local/bin/vas /opt/cni/bin/vas")
         m.run("for p in loopback portmap; do ln -s /var/lib/rancher/k3s/data/cni/$p /opt/cni/bin/$p; done")
+        m.run("groupadd --system vas")
         m.write("/etc/systemd/system/vas.service", UNIT)
     lab.start_k3s("flannel-backend: none\ndisable: [traefik, servicelb, metrics-server, local-storage]")
     server = lab.machines[0]
@@ -82,8 +85,9 @@ def waiting(m):
 
 
 def accept(m, name):
-    key = json.loads(m.run(f"vas accept {name}"))["confirm"]
-    m.run(f"vas accept {name} --confirm {key}")
+    seen = json.loads(m.run(f"vas accept {name} --json"))
+    m.run(f"vas accept {name} --confirm {seen['confirm']}")
+    return seen
 
 
 def start(lab, program):
@@ -191,10 +195,10 @@ class Watch:
 
 
 def set_range(m, first, last):
-    seen = json.loads(m.run(f"vas range {first} {last}", check=False, timeout=120))
+    seen = json.loads(m.run(f"vas range {first} {last} --json", check=False, timeout=120))
     if not seen["ok"]:
         return seen
-    return json.loads(m.run(f"vas range {first} {last} --confirm {seen['confirm']}", check=False, timeout=120))
+    return json.loads(m.run(f"vas range {first} {last} --confirm {seen['confirm']} --json", check=False, timeout=120))
 
 
 def given(server, names):

@@ -12,7 +12,7 @@ const YOUNG_SECONDS: i64 = 60
 fn versions() -> Vec<str> { ["0.3.1", "0.4.0", "1.0.0", "1.1.0"] }
 
 /// What Kubernetes asks: the variables of the call, and its text.
-pub struct Call { command: str, id: str, netns: str, device: str, text: str }
+pub struct Call { command: str, id: str, netns: str, device: str, text: str, args: str = "" }
 
 /// An answer that is not good, with a number from the standard.
 pub struct PodFault { code: u64, msg: str }
@@ -43,7 +43,15 @@ struct Versions { cniVersion: str, supportedVersions: Vec<str> }
 
 /// Who has an address.
 @derive(std.Json)
-pub struct Holder { id: str, ifname: str, device: str, time: i64 }
+pub struct Holder {
+    id: str,
+    ifname: str,
+    device: str,
+    time: i64,
+    /// The network namespace of the pod, and its name in the cluster. Only `explain` needs them.
+    space: str = "",
+    name: str = "",
+}
 
 /// The name of the device of a pod on this machine.
 fn device_of(id: str, ifname: str) -> str { "vas${sha256_hex("$id $ifname")[..11]}" }
@@ -60,6 +68,17 @@ fn is_plain(text: str, most: u64) -> bool {
 }
 
 fn wrong_input(what: str) -> PodFault { PodFault { code: 4, msg: "BAD_INPUT: $what is missing or not in the right form" } }
+
+/// The name of the pod, such as `web/shop-1`, from what Kubernetes adds to a call.
+fn pod_name_of(args: str) -> str {
+    let space = ""
+    let name = ""
+    for part in args.split(";") {
+        if part.starts_with("K8S_POD_NAMESPACE=") { space = part[18..].clone() }
+        if part.starts_with("K8S_POD_NAME=") { name = part[13..].clone() }
+    }
+    if is_machine_name(space) && is_machine_name(name) { "$space/$name" } else { "" }
+}
 
 /// The name of a network namespace. `ip` looks for it in /run/netns, where Kubernetes puts it.
 fn namespace_of(path: str) -> str fails { PodFault } {
@@ -142,11 +161,11 @@ pub fn holders() -> Vec<(str, Holder)> needs { std.sys.Fs } fails { Refused } {
 fn seconds_up() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000_000).to_i64() }
 
 /// Chooses an address and writes down who has it. The search begins after the last one that was given.
-fn take_address(range: Range, id: str, ifname: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+fn take_address(range: Range, c: Call, space: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let lock = pods_lock()?
     defer lock.release()
     let used = holders()?
-    if used.any({ u => u.1.id == id && u.1.ifname == ifname }) { fail Refused { code: "BAD_INPUT", cause: "this pod already has an address" } }
+    if used.any({ u => u.1.id == c.id && u.1.ifname == c.device }) { fail Refused { code: "BAD_INPUT", cause: "this pod already has an address" } }
     // Not the address of the tunnel, that of the bridge, or the last one.
     let many = range.size() - 3
     let last = parse_address(std.sys.Fs.read_text(LAST_GIVEN) ?? "") ?? 0
@@ -154,7 +173,7 @@ fn take_address(range: Range, id: str, ifname: str) -> str needs { std.sys.Fs, s
     for step in 0..many {
         let address = range.at(2 + (start + step) % many)
         if used.any({ u => u.0 == address }) { continue }
-        let holder = Holder { id: id.clone(), ifname: ifname.clone(), device: device_of(id, ifname), time: seconds_up() }
+        let holder = Holder { id: c.id.clone(), ifname: c.device.clone(), device: device_of(c.id, c.device), time: seconds_up(), space: space.clone(), name: pod_name_of(c.args) }
         try {
             std.sys.write_text("$PODS/$address", std.json.encode(holder))?
             std.sys.write_text(LAST_GIVEN, address)?
@@ -167,7 +186,7 @@ fn take_address(range: Range, id: str, ifname: str) -> str needs { std.sys.Fs, s
 fn connect_pod(c: Call, version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, PodFault } {
     let space = namespace_of(c.netns)?
     let range = pod_range()?
-    let address = take_address(range, c.id, c.device)?
+    let address = take_address(range, c, space)?
     let device = device_of(c.id, c.device)
     let gateway = range.at(1)
     let steps: Vec<Vec<str>> = [

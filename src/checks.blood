@@ -1,0 +1,64 @@
+namespace vas
+
+const IP_FORWARD: str = "/proc/sys/net/ipv4/ip_forward"
+
+/// The four programs that Vas calls, when they are not installed.
+fn missing_programs() -> Vec<str> needs { std.sys.Fs } {
+    let missing: Vec<str> = []
+    for program in ["ip", "nft", "wg", "arping"] {
+        let found = false
+        for folder in ["/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin"] { if there("$folder/$program") { found = true } }
+        if !found { missing.push(program.clone()) }
+    }
+    missing
+}
+
+/// Everything that is wrong with the network of this machine now. It changes nothing.
+fn check_here(w: Wanted) -> Vec<Check> needs { std.sys.Fs, std.sys.Process } {
+    let found: Vec<Check> = []
+    for program in missing_programs() { found.push(Check { step: "programs", code: "PROGRAM_MISSING", about: "", cause: "$program is not installed. It is in the package ${package_of(program)}" }) }
+    if (std.sys.Fs.read_text(IP_FORWARD) ?? "1").trim() != "1" { found.push(Check { step: "forwarding", code: "FORWARDING_OFF", about: "", cause: "Linux does not pass packets on, because net.ipv4.ip_forward is off" }) }
+    if parse_range(w.range).is_none() {
+        found.push(Check { step: "range", code: "NOT_READY", about: "", cause: "this machine does not know its range for pods yet" })
+        return found
+    }
+    try {
+        let now = look()?
+        let key = own_key()?
+        if needed("firewall table", now, w, key).is_some() { found.push(changed("firewall-table", "", "the firewall table of Vas is missing or changed")) }
+        let size = (parse_range(w.range) ?? Range { first: 0, bits: 8 }).bits
+        if !device_commands(now, BRIDGE, "bridge", "${bridge_address(w)}/$size").is_empty() { found.push(changed("bridge", "", "the bridge of Vas is missing, off or changed")) }
+        if needed("tunnel", now, w, key).is_some() { found.push(changed("tunnel", "", "the tunnel of Vas is missing, off or changed")) }
+        for o in w.others {
+            if !now.routes.any({ r => r.dev == TUNNEL && r.dst == o.range }) { found.push(changed("route", o.name, "the route to the pods on ${o.name} is missing")) }
+        }
+        for (address, h) in holders()? {
+            if h.device == "" { continue }
+            let link = now.links.find { l => l.ifname == h.device }
+            let cause = if link is .Some(l) {
+                if l.master != BRIDGE { "its device is not connected to the bridge" } else if !l.flags.contains("UP") { "its device is off" } else { "" }
+            } else { "its device is gone" }
+            if cause != "" { found.push(Check { step: "pod-device", code: "POD_NOT_CONNECTED", about: address.clone(), cause }) }
+        }
+    } catch { Refused { code, cause } => found.push(Check { step: "programs", code, about: "", cause }) }
+    found
+}
+
+fn changed(step: str, about: str, cause: str) -> Check { Check { step: step.clone(), code: "NETWORK_CHANGED", about: about.clone(), cause: cause.clone() } }
+
+/// Rules of other programs that drop everything they do not know, such as those of Docker. Vas names
+/// them and never changes them.
+fn dropping_rules(hook: str) -> Vec<str> needs { std.sys.Process } { walls_in(run("nft", ["list", "chains"]) ?? "", hook) }
+
+fn walls_in(said: str, hook: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let table = ""
+    let chain = ""
+    for line in said.lines() {
+        let words = line.trim().split(" ")
+        if words[0] == "table" && words.len() > 2 { table = "${words[1]} ${words[2]}" }
+        if words[0] == "chain" && words.len() > 1 { chain = words[1].clone() }
+        if line.contains(" hook $hook ") && line.contains("policy drop") && table != "ip vas" { found.push("the chain ${shorten(chain, 60)} in the table ${shorten(table, 60)}") }
+    }
+    found
+}

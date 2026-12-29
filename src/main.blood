@@ -10,25 +10,18 @@ pub fn version_json() -> str {
 @derive(std.Json)
 struct Applied { v: u64, ok: bool, changed: Vec<str> }
 
-/// What a change would do. `confirm` is needed to do it.
-@derive(std.Json)
-struct Preview { v: u64, ok: bool, effects: Vec<str>, confirm: str }
-
-@derive(std.Json)
-struct Failure { v: u64, ok: bool, code: str, cause: str }
-
 @derive(std.Json)
 struct PodFailure { cniVersion: str, code: u64, msg: str }
 
 /// Kubernetes calls the same program for each pod, and says what it wants in variables.
 fn answer_kubernetes(command: str) -> (str, u8) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let text = std.sys.Stdio.read_all_bytes(1_000_000)?.to_str() ?? ""
-    let call = Call { command: command.clone(), id: std.sys.Env.var("CNI_CONTAINERID") ?? "", netns: std.sys.Env.var("CNI_NETNS") ?? "", device: std.sys.Env.var("CNI_IFNAME") ?? "", text }
+    let call = Call { command: command.clone(), id: std.sys.Env.var("CNI_CONTAINERID") ?? "", netns: std.sys.Env.var("CNI_NETNS") ?? "", device: std.sys.Env.var("CNI_IFNAME") ?? "", text, args: std.sys.Env.var("CNI_ARGS") ?? "" }
     try { (pod_call(call)?, 0u8) } catch { PodFault { code, msg } => (std.json.encode(PodFailure { cniVersion: "1.0.0", code, msg }), 1u8) }
 }
 
 /// Runs the command given on the command line. Exit status 2 means wrong use.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Unix } fails { std.sys.IoError } {
     if std.sys.Env.var("CNI_COMMAND") is .Some(command) {
         let (answer, status) = answer_kubernetes(command)?
         std.sys.Stdio.write_out(answer)?
@@ -39,60 +32,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.write_out("${version_json()}\n")?
         return 0
     }
-    // Only for the service and for tests. It is not in the list of commands.
-    if args.len() == 1 && args[0] == "apply" {
-        let (answer, status) = try {
-            std.sys.Fs.make_dir_all("/run/vas")?
-            provide { std.tasks.PoolTasks } { provide { Home.Real } { (std.json.encode(Applied { v: 1, ok: true, changed: apply_saved()? }), 0u8) } }
-        } catch {
-            Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8),
-            _ => ?,
-        }
-        std.sys.Stdio.write_out("$answer\n")?
-        return status
-    }
-    if args.len() == 3 && args[0] == "connect" && args[1] == "--config" {
-        let (answer, status) = try {
-            save_access(read_config(args[2])?)?
-            (std.json.encode(Applied { v: 1, ok: true, changed: ["access to the cluster"] }), 0u8)
-        } catch { Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8) }
-        std.sys.Stdio.write_out("$answer\n")?
-        return status
-    }
-    if (args.len() == 2 || args.len() == 4 && args[2] == "--confirm") && args[0] == "accept" {
-        let (answer, status) = try {
-            if args.len() == 2 {
-                (std.json.encode(Preview { v: 1, ok: true, effects: ["${args[1]} becomes a part of the tunnel"], confirm: waiting_key(args[1])? }), 0u8)
-            } else {
-                accept_waiting(args[1], args[3])?
-                (std.json.encode(Applied { v: 1, ok: true, changed: ["accepted ${args[1]}"] }), 0u8)
-            }
-        } catch { Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8) }
-        std.sys.Stdio.write_out("$answer\n")?
-        return status
-    }
-    if (args.len() == 3 || args.len() == 5 && args[3] == "--confirm") && args[0] == "range" {
-        let range = HomeRange { first: args[1].clone(), last: args[2].clone() }
-        let (answer, status) = try {
-            provide { std.tasks.PoolTasks } {
-                if args.len() == 3 {
-                    let new = look_at_range(range)?
-                    (std.json.encode(Preview { v: 1, ok: true, effects: new.effects, confirm: new.confirm }), 0u8)
-                } else {
-                    set_range(range, args[4])?
-                    (std.json.encode(Applied { v: 1, ok: true, changed: ["the range of home addresses"] }), 0u8)
-                }
-            }
-        } catch { Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8) }
-        std.sys.Stdio.write_out("$answer\n")?
-        return status
-    }
-    if args.len() == 1 && args[0] == "serve" {
-        try { provide { std.tasks.PoolTasks } { provide { Home.Real } { serve()? } } } catch { Refused { code, cause } => {
-            std.sys.Stdio.write_out("${std.json.encode(Failure { v: 1, ok: false, code, cause })}\n")?
-            return 1
-        } }
+    // Only answers of the protocol may be on its standard output.
+    if args.len() > 0 && args[0] == "mcp" { return serve_agent(args.view_of()[1..]) }
+    // `explain` starts this inside a pod.
+    if args.len() == 2 && args[0] == "probe" {
+        std.sys.Stdio.write_out(if provide { std.tasks.PoolTasks } { probe(args[1]) } { "yes\n" } else { "no\n" })?
         return 0
     }
-    2
+    let (status, text): (u8, str) = if args.len() == 1 && args[0] == "apply" {
+        // Only for tests. It is not in the list of commands.
+        try {
+            std.sys.Fs.make_dir_all("/run/vas")?
+            provide { std.tasks.PoolTasks } { provide { Home.Real } { (0u8, std.json.encode(Applied { v: 1, ok: true, changed: apply_saved()? })) } }
+        } catch {
+            Refused { code, cause } => (1u8, refused(Refused { code, cause })),
+            _ => ?,
+        }
+    } else if args.len() == 1 && args[0] == "serve" {
+        try {
+            provide { std.tasks.PoolTasks, Log.Files(DATA) } { provide { Home.Real } { provide { Manage.Server(std.sys.Clock.now()) } { serve()? } } }
+            (0u8, "")
+        } catch { Refused { code, cause } => (1u8, refused(Refused { code, cause })) }
+    } else if args.len() > 0 { run_command(args[0], args.view_of()[1..]) } else { (2u8, failure("WRONG_USE", "Use: vas COMMAND, such as status", [read_step("status")])) }
+    std.sys.Stdio.write_out("$text\n")?
+    status
 }

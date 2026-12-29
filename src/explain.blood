@@ -1,0 +1,319 @@
+namespace vas
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ExplainArgs { from: str, to: str }
+
+@derive(std.Eq, Copy)
+enum PointKind { Pod, Machine, HomeAddress, Service, HomeNetwork, Internet }
+
+/// One end of the way.
+struct Point {
+    kind: PointKind,
+    title: str,
+    address: str = "",
+    /// The machine that it is on, when that is known.
+    machine: str = "",
+}
+
+/// One step of the way that works.
+@derive(std.Json, std.JsonSchema)
+struct Passed { step: str, machine: str }
+
+/// The answer to `explain`. Without `failed`, every step works.
+@derive(std.Json, std.JsonSchema)
+struct Explanation {
+    v: u64 = 1,
+    ok: bool = true,
+    works: bool,
+    from: str,
+    to: str,
+    steps: Vec<Passed>,
+    /// The first step that does not work, and the machine on which it fails.
+    @std.Json(omit_empty)
+    failed: str = "",
+    @std.Json(omit_empty)
+    machine: str = "",
+    @std.Json(omit_empty)
+    cause: str = "",
+    /// What this machine cannot know for sure.
+    @std.Json(omit_empty)
+    doubts: Vec<str> = [],
+    @std.Json(omit_empty)
+    next: Vec<Step> = [],
+}
+
+struct Broken { step: str, machine: str, cause: str, next: Vec<Step> }
+struct Trace { steps: Vec<Passed> = [], doubts: Vec<str> = [] }
+
+fn Trace.pass(mut t: Trace, step: str, machine: str) { t.steps.push(Passed { step: step.clone(), machine: machine.clone() }) }
+
+/// What this machine knows when `explain` begins.
+struct Facts { me: str, w: Wanted, state: State, homes: HomeState, checks: Vec<Check> }
+
+fn read_facts() -> Facts needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let me = read_accepted()?.me
+    let w = saved_wanted() ?? Wanted { range: "", cluster: "" }
+    Facts { me, state: std.json.decode<State>(std.sys.Fs.read_text(STATE) ?? "") ?? State {}, homes: read_homes(), checks: check_here(w), w }
+}
+
+@derive(std.Json)
+struct PodSpec { nodeName: str = "" }
+@derive(std.Json)
+struct PodStatus { podIP: str = "", phase: str = "" }
+@derive(std.Json)
+struct PodObject { metadata: ServiceMeta, spec: PodSpec = PodSpec {}, status: PodStatus = PodStatus {} }
+
+fn not_found(text: str) -> Refused { Refused { code: "NOT_FOUND", cause: "${quoted(text)} is no address, no machine, and no pod or service as NAMESPACE/NAME. There are also the words internet, home and here" } }
+
+fn find_point(f: Facts, text: str) -> Point needs { Cluster, std.sys.Fs } fails { Refused } {
+    if text == "internet" { return Point { kind: .Internet, title: "the internet" } }
+    if text == "home" { return Point { kind: .HomeNetwork, title: "your home network" } }
+    if text == "here" || text == f.me { return Point { kind: .Machine, title: f.me.clone(), machine: f.me.clone() } }
+    if parse_address(text) is .Some(address) { return point_at(f, text, address) }
+    if f.w.others.any({ o => o.name == text }) || f.state.faults.any({ x => x.machine == text }) { return Point { kind: .Machine, title: text.clone(), machine: text.clone() } }
+    let parts = text.split("/")
+    if parts.len() != 2 || !is_machine_name(parts[0]) || !is_machine_name(parts[1]) { fail not_found(text) }
+    // A pod of this machine is known without the control server.
+    for (address, h) in holders()? { if h.name == text { return Point { kind: .Pod, title: text.clone(), address: address.clone(), machine: f.me.clone() } } }
+    if read_object("/api/v1/namespaces/${parts[0]}/pods/${parts[1]}")? is .Some(found) {
+        let p = std.json.decode<PodObject>(found) catch { std.json.Bad { .. } => fail unreachable("the pod cannot be read") }
+        return Point { kind: .Pod, title: text.clone(), address: p.status.podIP.clone(), machine: p.spec.nodeName.clone() }
+    }
+    if read_object("/api/v1/namespaces/${parts[0]}/services/${parts[1]}")?.is_some() { return Point { kind: .Service, title: text.clone() } }
+    fail not_found(text)
+}
+
+fn point_at(f: Facts, text: str, address: u32) -> Point {
+    let ranges: Vec<(str, str)> = [(f.me.clone(), f.w.range.clone())]
+    for o in f.w.others {
+        if o.address == text { return Point { kind: .Machine, title: o.name.clone(), machine: o.name.clone() } }
+        ranges.push((o.name.clone(), o.range.clone()))
+    }
+    for (name, range) in ranges {
+        let .Some(r) = parse_range(range) else { continue }
+        if !r.has(address) { continue }
+        if address < r.first + 2 { return Point { kind: .Machine, title: name.clone(), machine: name.clone() } }
+        return Point { kind: .Pod, title: text.clone(), address: text.clone(), machine: name.clone() }
+    }
+    if parse_range(f.w.cluster) is .Some(c) && c.has(address) { return Point { kind: .Pod, title: text.clone(), address: text.clone() } }
+    if (HomeRange { first: f.homes.first.clone(), last: f.homes.last.clone() }).allows(text) { return Point { kind: .HomeAddress, title: text.clone(), address: text.clone() } }
+    Point { kind: .Internet, title: text.clone(), address: text.clone() }
+}
+
+fn broken_by(c: Check, machine: str) -> Broken { Broken { step: c.step.clone(), machine: machine.clone(), cause: c.cause.clone(), next: if c.code == "NETWORK_CHANGED" || c.code == "POD_NOT_CONNECTED" { [Step { action: "doctor --repair on $machine", needs: "operate" }] } else { next_for(c.code, c.about) } } }
+
+fn checks_of(f: Facts, machine: str) -> Vec<Check> {
+    if machine == f.me { return f.checks.clone() }
+    let p = f.homes.peers.find { p => p.name == machine }
+    if p is .Some(x) && x.silent < SILENT_SECONDS { x.checks.clone() } else { [] }
+}
+
+/// The parts of the network that every pod of a machine needs.
+fn machine_ok(f: Facts, machine: str, mut t: Trace) fails { Broken } {
+    let checks = checks_of(f, machine)
+    for step in ["programs", "range", "forwarding", "bridge", "firewall-table", "tunnel"] {
+        if checks.find({ c => c.step == step && c.about == "" }) is .Some(c) { fail broken_by(c, machine) }
+    }
+    if checks.is_empty() && machine != f.me && f.homes.peers.any({ p => p.name == machine && p.silent >= SILENT_SECONDS }) {
+        t.doubts.push("Vas does not answer on $machine, so nobody can see what is wrong inside it")
+        return
+    }
+    for step in ["forwarding", "bridge", "firewall-table"] { t.pass(step, machine) }
+}
+
+/// The way from this machine to another one.
+fn reach(f: Facts, name: str, mut t: Trace) needs { std.sys.Process, Home } fails { Broken } {
+    if f.state.faults.find({ x => x.machine == name && x.code == "MACHINE_NOT_ACCEPTED" }) is .Some(x) { fail Broken { step: "accepted", machine: name.clone(), cause: x.cause.clone(), next: [owner_step("sudo vas accept $name")] } }
+    let .Some(o) = f.w.others.find({ o => o.name == name }) else {
+        let why = f.state.faults.find { x => x.machine == name }
+        let cause = if why is .Some(x) { x.cause.clone() } else { "it is not a part of the tunnel" }
+        fail Broken { step: "accepted", machine: name.clone(), cause, next: [read_step("status")] }
+    }
+    t.pass("accepted", name)
+    if f.checks.find({ c => c.step == "tunnel" && c.about == "" }) is .Some(c) { fail broken_by(c, f.me) }
+    if f.checks.find({ c => c.step == "route" && c.about == name }) is .Some(c) { fail broken_by(c, f.me) }
+    t.pass("route", f.me)
+    let peer = f.homes.peers.find { p => p.name == name }
+    let is_silent = if peer is .Some(p) { p.silent >= SILENT_SECONDS || !p.spoke } else { true }
+    if is_silent && !tunnel_works(o) {
+        if !answers_at_home(o) { fail Broken { step: "machine", machine: name.clone(), cause: "$name does not answer on the home network, so it is off or cut off", next: [owner_step("look whether $name has power and a network cable")] } }
+        t.pass("machine", name)
+        let walls = dropping_rules("input")
+        let hint = if walls.is_empty() { "" } else { ". On this machine ${std.text.join(walls, " and ")} drops what it does not know" }
+        fail Broken { step: "tunnel", machine: name.clone(), cause: "$name answers on the home network, but nothing comes through its tunnel. Something stops UDP port $TUNNEL_PORT there or here$hint", next: [owner_step("allow UDP port $TUNNEL_PORT between the machines, in the firewall of $name and of ${f.me}")] }
+    }
+    t.pass("machine", name)
+    t.pass("tunnel", name)
+    if peer is .Some(p) && !is_silent && !p.large { fail Broken { step: "large-packets", machine: name.clone(), cause: "small packets reach $name and come back, and large ones do not", next: next_for("LARGE_PACKETS_LOST", name) } }
+    t.pass("large-packets", name)
+}
+
+/// The way between two machines, of which none has to be this one.
+fn cross(f: Facts, a: str, b: str, mut t: Trace) needs { std.sys.Process, Home } fails { Broken } {
+    if b != f.me { reach(f, b, mut t)? } else if a != f.me { reach(f, a, mut t)? }
+    if a != f.me && b != f.me { reach(f, a, mut t)? }
+    for (one, other) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        if one == f.me { continue }
+        if checks_of(f, one).find({ c => c.about == other }) is .Some(c) { fail broken_by(c, one) }
+    }
+}
+
+/// The pod itself, on its machine. `inside` is its network namespace, when it is here.
+fn pod_ok(f: Facts, p: Point, mut t: Trace) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, Refused } {
+    if p.address == "" { fail Broken { step: "pod", machine: p.machine.clone(), cause: "the pod ${p.title} has no address yet, so it did not start", next: [read_step("kubectl describe pod, for ${p.title}")] } }
+    if p.machine == "" { fail Broken { step: "pod", machine: "", cause: "no machine that Vas knows has the range of ${p.address}", next: [read_step("status")] } }
+    if checks_of(f, p.machine).find({ c => c.about == p.address }) is .Some(c) { fail broken_by(c, p.machine) }
+    if p.machine != f.me { return "" }
+    let h = holders()?.find { x => x.0 == p.address }
+    let .Some((_, holder)) = h else { fail Broken { step: "pod", machine: f.me.clone(), cause: "no pod on ${f.me} has the address ${p.address}", next: [read_step("kubectl get pods -A -o wide")] } }
+    t.pass("pod", f.me)
+    t.pass("pod-device", f.me)
+    let space = holder.space.clone()
+    if space == "" { return "" }
+    let said = run("ip", ["-n", space.clone(), "-4", "-o", "addr"]) ?? ""
+    let route = run("ip", ["-n", space.clone(), "-4", "route", "show", "default"]) ?? ""
+    let gateway = bridge_address(f.w)
+    let cause = if !said.contains(" ${p.address}/") { "the pod does not have its address ${p.address} any more" } else if !route.contains("via $gateway ") { "the pod has no route out over $gateway" } else { "" }
+    if cause != "" { fail Broken { step: "pod-settings", machine: f.me.clone(), cause, next: [Step { action: "start the pod again: kubectl delete pod, for ${p.title}, when something makes a new one", needs: "owner" }] } }
+    t.pass("pod-settings", f.me)
+    space
+}
+
+/// The service of the type LoadBalancer, its address and its holder. Returns the machine that holds it.
+fn home_ok(f: Facts, s: Service, mut t: Trace) -> str fails { Broken } {
+    let title = s.title()
+    if s.spec.kind != "LoadBalancer" { fail Broken { step: "home-address", machine: "", cause: "$title is not of the type LoadBalancer, so it is not reachable from the home network", next: [read_step("addresses")] } }
+    let address = s.address()
+    let own = f.homes.faults.find { x => x.cause.contains(" $title ") }
+    if address == "" || own.is_some() {
+        let (code, cause) = if own is .Some(x) { (x.code.clone(), x.cause.clone()) } else if f.homes.paused { ("CHANGES_PAUSED", "the emergency stop is on, so $title gets no home address") } else if f.homes.first == "" { ("NO_ADDRESS_LEFT", "the owner did not set a range yet") } else { ("NOT_READY", "$title has no home address yet") }
+        fail Broken { step: if cause.contains("another device has it") { "other-device" } else { "home-address" }, machine: "", cause, next: next_for(code, "") }
+    }
+    if !(HomeRange { first: f.homes.first.clone(), last: f.homes.last.clone() }).allows(address) { fail Broken { step: "home-address", machine: "", cause: "$address is outside the range of the owner", next: next_for("NO_ADDRESS_LEFT", "") } }
+    t.pass("home-address", "")
+    if f.homes.faults.find({ x => x.code == "ADDRESS_IN_USE" && x.cause.contains(" $address,") }) is .Some(x) { fail Broken { step: "other-device", machine: "", cause: x.cause.clone(), next: next_for(x.code, "") } }
+    let found = f.homes.addresses.find { a => a.address == address }
+    let holder = if found is .Some(a) { a.holder.clone() } else { "" }
+    if holder == "" { fail Broken { step: "holder", machine: "", cause: "no machine holds $address now. That is normal for up to 30 seconds after a machine failed", next: [read_step("doctor")] } }
+    t.pass("holder", holder)
+    holder
+}
+
+struct Ready { address: str, machine: str }
+
+fn service_of(title: str) -> Service needs { Cluster } fails { Refused } {
+    let parts = title.split("/")
+    let .Some(text) = read_object("/api/v1/namespaces/${parts[0]}/services/${parts[1]}")? else { fail not_found(title) }
+    std.json.decode<Service>(text) catch { std.json.Bad { .. } => fail unreachable("the service cannot be read") }
+}
+
+fn ready_pods(s: Service) -> Vec<Ready> needs { Cluster } fails { Refused } {
+    let text = read_object("/apis/discovery.k8s.io/v1/namespaces/${s.metadata.space}/endpointslices?labelSelector=kubernetes.io%2Fservice-name%3D${s.metadata.name}")? ?? ""
+    let list = std.json.decode<SliceList>(text) catch { std.json.Bad { .. } => fail unreachable("the pods of the service cannot be read") }
+    let found: Vec<Ready> = []
+    for slice in list.items { for e in slice.endpoints ?? [] { for a in e.addresses { if (e.conditions.ready ?? true) && parse_address(a).is_some() { found.push(Ready { address: a.clone(), machine: e.nodeName.clone() }) } } } }
+    found
+}
+
+fn no_answer(f: Facts, to: str) -> Broken needs { std.sys.Process } {
+    let walls = dropping_rules("forward")
+    if !walls.is_empty() { return Broken { step: "other-rules", machine: f.me.clone(), cause: "nothing at $to answers, and ${std.text.join(walls, " and ")} drops what it does not know. Vas never changes the rules of other programs", next: [owner_step("let the program that made these rules allow the traffic of ${f.w.cluster}")] } }
+    Broken { step: "answer", machine: "", cause: "every step before works, but nothing at $to answers. A rule for traffic between pods can forbid it, or the app hangs", next: [read_step("kubectl get networkpolicies -A")] }
+}
+
+fn follow(f: Facts, from: Point, to: Point, mut t: Trace) needs { Cluster, std.sys.Fs, std.sys.Process, Home } fails { Broken, Refused } {
+    if from.kind == .Internet || from.kind == .Service || from.kind == .HomeAddress { refuse("a way begins at a pod, at a machine, or at home")? }
+    let start = from.machine.clone()
+    let space = if from.kind == .Pod { pod_ok(f, from, mut t)? } else { "" }
+    if from.kind != .HomeNetwork {
+        if start != f.me { reach(f, start, mut t)? }
+        machine_ok(f, start, mut t)?
+    }
+    let is_here = start == f.me && (from.kind == .Machine || space != "")
+    let target = to.address.clone()
+    let there = to.machine.clone()
+    match to.kind {
+        .HomeNetwork | .Internet => {
+            if from.kind == .HomeNetwork { refuse("Vas has no part in a way between your home network and the internet")? }
+            if start != f.me {
+                t.doubts.push("only $start can see its own way out. Run the same command there")
+                return
+            }
+            let p = read_home()
+            let .Some(router) = router_of(p) else { fail Broken { step: "router", machine: f.me.clone(), cause: "${f.me} has no route to a router", next: [owner_step("look at the network settings of ${f.me}")] } }
+            if !router_answers(p) { fail Broken { step: "router", machine: f.me.clone(), cause: "the router ${router.address} does not answer", next: [owner_step("look at the router, and at the cable of ${f.me}")] } }
+            t.pass("router", f.me)
+            if probe_from(space, router.address) { t.pass("answer", "") } else if space != "" && !dropping_rules("forward").is_empty() { fail no_answer(f, router.address) } else { t.doubts.push("the router accepts no connection from here. That is normal for some routers") }
+            return
+        }
+        .Service | .HomeAddress => {
+            let title = if to.kind == .Service { to.title.clone() } else {
+                let known = f.homes.addresses.find { a => a.address == to.address }
+                if known is .Some(a) { a.service.clone() } else { "" }
+            }
+            if title == "" { fail Broken { step: "home-address", machine: "", cause: "no service has the address ${to.address}", next: [read_step("addresses")] } }
+            let s = service_of(title)?
+            let first = if from.kind == .HomeNetwork {
+                let holder = home_ok(f, s, mut t)?
+                if holder != f.me { reach(f, holder, mut t)? }
+                machine_ok(f, holder, mut t)?
+                holder
+            } else { start.clone() }
+            let ready = ready_pods(s)?
+            if ready.is_empty() { fail Broken { step: "app", machine: "", cause: "the service $title has no pod that is ready", next: [read_step("kubectl get pods, for the app behind $title")] } }
+            t.pass("app", "")
+            let chosen = ready.find({ r => r.machine == first }) ?? Ready { address: ready[0].address.clone(), machine: ready[0].machine.clone() }
+            follow_to_pod(f, first, Point { kind: .Pod, title: chosen.address.clone(), address: chosen.address.clone(), machine: chosen.machine.clone() }, mut t)?
+            target = chosen.address.clone()
+            there = chosen.machine.clone()
+            if from.kind == .HomeNetwork { is_here = first == f.me }
+        }
+        .Pod => {
+            if from.kind == .HomeNetwork { refuse("the home network reaches a pod only through a service with a home address")? }
+            follow_to_pod(f, start, to, mut t)?
+        }
+        .Machine => {
+            if there != start && from.kind != .HomeNetwork { cross(f, start, there, mut t)? }
+            let .Some(o) = f.w.others.find({ o => o.name == there }) else { return }
+            target = (parse_range(o.range) ?? Range { first: 0, bits: 8 }).at(1)
+        }
+    }
+    if !is_here {
+        t.doubts.push("nobody opened a connection to test it, because the way begins on another machine. Run the same command there")
+        return
+    }
+    if !probe_from(space, target) { fail no_answer(f, target) }
+    t.pass("answer", there)
+}
+
+fn follow_to_pod(f: Facts, start: str, to: Point, mut t: Trace) needs { std.sys.Fs, std.sys.Process, Home } fails { Broken, Refused } {
+    if to.machine != "" && to.machine != start {
+        cross(f, start, to.machine, mut t)?
+        machine_ok(f, to.machine, mut t)?
+    }
+    let _ = pod_ok(f, to, mut t)?
+}
+
+fn explain_answer(args: ExplainArgs) -> str needs { Cluster, std.sys.Fs, std.sys.Process, Home } {
+    try {
+        let f = read_facts()?
+        let from = find_point(f, args.from)?
+        let to = find_point(f, args.to)?
+        let t = Trace {}
+        let e = Explanation { works: true, from: from.title.clone(), to: to.title.clone(), steps: [] }
+        try { follow(f, from, to, mut t)? } catch {
+            Broken { step, machine, cause, next } => {
+                e.works = false
+                e.failed = step
+                e.machine = machine
+                e.cause = cause
+                e.next = next
+            }
+            Refused { code, cause } => fail Refused { code, cause },
+        }
+        e.steps = t.steps.clone()
+        e.doubts = t.doubts.clone()
+        std.json.encode(e)
+    } catch { Refused { code, cause } => refused(Refused { code, cause }) }
+}

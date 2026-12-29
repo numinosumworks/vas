@@ -1,0 +1,257 @@
+namespace vas
+
+// The command line is from Nekyia, src/tools.blood, commit 3031ece.
+
+/// Where commands look for the running Vas without `--socket`.
+const DEFAULT_SOCKET: str = "/run/vas/vas.sock"
+
+/// The words after a command are not in the right form.
+@derive(std.Eq, Copy)
+struct WrongUse {}
+
+/// How a command reaches the server and answers. `rest` is what the command itself must know.
+@derive(std.Eq)
+struct ToolOptions { socket: str, json: bool, rest: Vec<str> = [] }
+
+/// Reads `[--socket PATH] [--json]` out of the arguments.
+fn tool_options(args: [str]) -> ToolOptions fails { WrongUse } {
+    let options = ToolOptions { socket: "", json: false }
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--json" {
+            options.json = true
+        } else if args[at] == "--socket" {
+            at += 1
+            if at == args.len() || args[at] == "" || options.socket != "" { fail WrongUse {} }
+            options.socket = args[at].clone()
+        } else {
+            options.rest.push(args[at].clone())
+        }
+        at += 1
+    }
+    if options.socket == "" { options.socket = DEFAULT_SOCKET }
+    options
+}
+
+/// The words after a command: those without a name, options with a value, and options without one.
+struct Words { plain: Vec<str>, values: Map<str, str>, marks: Vec<str> }
+
+/// Reads the words of a command that knows these options. Each may be given once.
+fn read_words(rest: [str], values: Vec<str>, marks: Vec<str>) -> Words fails { WrongUse } {
+    let found = Words { plain: [], values: Map.new(), marks: [] }
+    let at: u64 = 0
+    while at < rest.len() {
+        let word = rest[at].clone()
+        at += 1
+        if marks.contains(word) && !found.marks.contains(word) {
+            found.marks.push(word)
+        } else if values.contains(word) && !found.values.contains(word) {
+            if at == rest.len() || rest[at] == "" { fail WrongUse {} }
+            found.values.insert(word, rest[at].clone())
+            at += 1
+        } else {
+            if word.starts_with("-") || word == "" { fail WrongUse {} }
+            found.plain.push(word)
+        }
+    }
+    found
+}
+
+fn number_of(text: str) -> u64 fails { WrongUse } { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail WrongUse {} } }
+
+/// The request that a command makes. Every tool of the agents has a command here.
+fn command_call(name: str, rest: [str]) -> ToolCall fails { WrongUse } {
+    let (values, marks, count): (Vec<str>, Vec<str>, u64) = match name {
+        "explain" => ([], [], 2),
+        "doctor" => (["--confirm"], ["--repair"], 0),
+        "report" => ([], ["--with-names"], 0),
+        "move" | "range" => (["--confirm"], [], 2),
+        "accept" => (["--confirm"], [], 1),
+        "limit" => ([], [], 1),
+        _ => ([], [], 0),
+    }
+    let w = read_words(rest, values, marks)?
+    if w.plain.len() != count { fail WrongUse {} }
+    let first = w.plain.get_cloned(0) ?? ""
+    let second = w.plain.get_cloned(1) ?? ""
+    let args: str = match name {
+        "explain" => std.json.encode(ExplainArgs { from: first, to: second }),
+        "doctor" => std.json.encode(DoctorArgs { repair: !w.marks.is_empty() }),
+        "report" => std.json.encode(CollectArgs { with_names: !w.marks.is_empty() }),
+        "move" => std.json.encode(MoveArgs { address: first, to: second }),
+        "range" => std.json.encode(HomeRange { first, last: second }),
+        "accept" => std.json.encode(AcceptArgs { machine: first }),
+        "limit" => std.json.encode(LimitArgs { changes_an_hour: number_of(first)? }),
+        _ => "",
+    }
+    ToolCall { tool: name.clone(), args, confirm: w.values.lookup("--confirm") ?? "" }
+}
+
+/// How a command is used, or `.None` when it does not exist.
+fn usage_of(name: str) -> Option<str> {
+    match name {
+        "status" | "addresses" | "pause" => .Some("vas $name"),
+        "explain" => .Some("vas explain FROM TO, each an address, a machine, a pod or service as NAMESPACE/NAME, or home, internet or here"),
+        "doctor" => .Some("vas doctor [--repair [--confirm VALUE]]"),
+        "report" => .Some("vas report [--with-names]"),
+        "move" => .Some("vas move ADDRESS MACHINE [--confirm VALUE]"),
+        "range" => .Some("sudo vas range FIRST LAST [--confirm VALUE]"),
+        "accept" => .Some("sudo vas accept MACHINE [--confirm VALUE]"),
+        "resume" => .Some("sudo vas resume"),
+        "limit" => .Some("sudo vas limit NUMBER"),
+        "connect" => .Some("sudo vas connect --config FILE"),
+        _ => .None,
+    }
+}
+
+const COMMANDS: str = "This command does not exist. There are status, addresses, explain, doctor, report, move and pause, and for the owner range, accept, resume, limit and connect"
+
+/// Runs a command and returns the exit status and what to print. `doctor` and `explain` end with 1
+/// when they found something that does not work.
+fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(usage) = usage_of(name) else { return (2, failure("UNKNOWN_COMMAND", COMMANDS, [read_step("status")])) }
+    try {
+        let options = tool_options(args)?
+        if name == "connect" { return connect_command(options, args)? }
+        let (code, answer) = ask_tool(options.socket, command_call(name, options.rest)?)
+        if code != 0 { return (code, answer) }
+        if name == "report" { return save_report(".", answer, options.json) }
+        let is_bad = (try std.json.decode<HealthReport>(answer)) is .Ok(h) && !h.healthy || (try std.json.decode<Explanation>(answer)) is .Ok(e) && !e.works
+        (if is_bad { 1 } else { 0 }, if options.json { answer } else { answer_text(name, answer) ?? answer })
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: $usage [--json]", [read_step("status")])) }
+}
+
+fn is_administrator() -> bool needs { std.sys.Fs } {
+    // The files are protected by the system. This only gives a better answer.
+    for line in (std.sys.Fs.read_text("/proc/self/status") ?? "").lines() { if line.starts_with("Uid:\t") { return line.split("\t").get_cloned(2) == .Some("0") } }
+    false
+}
+
+/// The words of a command, ready to be passed on. Without the value of `--confirm`, because the owner
+/// must see the preview. From Nekyia, src/install.blood, commit 3031ece.
+fn words_of(args: [str]) -> str {
+    let text: str = ""
+    let is_value = false
+    for a in args {
+        if !is_value && !a.starts_with("--confirm") { text.push(" ${shell_word(a)}") }
+        is_value = a == "--confirm"
+    }
+    text
+}
+
+fn connect_command(options: ToolOptions, args: [str]) -> (u8, str) needs { std.sys.Fs } fails { WrongUse } {
+    let w = read_words(options.rest, ["--config"], [])?
+    let .Some(file) = w.values.lookup("--config") else { fail WrongUse {} }
+    if !w.plain.is_empty() { fail WrongUse {} }
+    if !is_administrator() { return (2, needs_owner("connect${words_of(args)}")) }
+    try {
+        save_access(read_config(file)?)?
+        (0, std.json.encode(ChangeAnswer { ok: true, changed: true, effects: .Some(Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on"] }) }))
+    } catch { Refused { code, cause } => (2, refused(Refused { code, cause })) }
+}
+
+/// The answer for people. Vas of another version can answer in a way that this does not know.
+fn answer_text(name: str, answer: str) -> Option<str> {
+    match name {
+        "status" => (try std.json.decode<StatusReport>(answer)).ok().map { move r => status_text(r) },
+        "addresses" => (try std.json.decode<AddressList>(answer)).ok().map { move l => addresses_text(l) },
+        "explain" => (try std.json.decode<Explanation>(answer)).ok().map { move e => explain_text(e) },
+        _ => {
+            if (try std.json.decode<HealthReport>(answer)) is .Ok(h) { return .Some(health_text(h)) }
+            (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a) }
+        }
+    }
+}
+
+fn next_text(next: Vec<Step>) -> str { std.text.join(next.map { s => if s.needs == "owner" { "${s.action} (owner)" } else { s.action.clone() } }, ", or ") }
+
+fn fault_text(f: FaultReport) -> str { "${f.code}${if f.about == "" { "" } else { " ${quoted(f.about)}" }}: ${quoted(f.cause)}. Next: ${next_text(f.next)}" }
+
+fn status_text(r: StatusReport) -> str {
+    let lines: Vec<str> = ["Vas ${r.version} on ${r.machine}, running for ${r.running_seconds / 60} minutes, with ${r.pods_here} pods"]
+    for m in r.machines { if m.state != "this" { lines.push("Machine ${quoted(m.name)}: ${m.state}${if m.address == "" { "" } else { ", ${m.address}, pods ${m.pods}" }}") } }
+    lines.push(if r.range_first == "" { "No home addresses yet. Next: sudo vas range FIRST LAST (owner)" } else { "Home addresses: ${r.range_first} to ${r.range_last}, ${r.addresses_in_use} in use" })
+    if r.paused { lines.push("The emergency stop is on. Traffic continues. Next: sudo vas resume (owner)") }
+    lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
+    for f in r.faults { lines.push(fault_text(f)) }
+    if r.more_faults > 0 { lines.push("${r.more_faults} more faults are not shown") }
+    std.text.join(lines, "\n")
+}
+
+fn addresses_text(l: AddressList) -> str {
+    let lines: Vec<str> = l.addresses.map { a => "${a.address} ${a.service}: ${if a.holder == "" { "no machine holds it now" } else { "held by ${a.holder}" }}" }
+    if lines.is_empty() { lines.push("No service has a home address") }
+    lines.push(if l.range_first == "" { "The owner did not set a range yet. Next: sudo vas range FIRST LAST (owner)" } else { "Range: ${l.range_first} to ${l.range_last}, ${l.free} free" })
+    for f in l.faults { lines.push(fault_text(f)) }
+    std.text.join(lines, "\n")
+}
+
+fn explain_text(e: Explanation) -> str {
+    let lines: Vec<str> = ["From ${e.from} to ${e.to}"]
+    for s in e.steps { lines.push("- ${s.step}${if s.machine == "" { "" } else { " (${s.machine})" }}: works") }
+    if !e.works { lines.push("- ${e.failed}${if e.machine == "" { "" } else { " (${e.machine})" }}: DOES NOT WORK. ${quoted(e.cause)}") }
+    for d in e.doubts { lines.push("Not known: ${quoted(d)}") }
+    if !e.next.is_empty() { lines.push("Next: ${next_text(e.next)}") }
+    std.text.join(lines, "\n")
+}
+
+fn health_text(h: HealthReport) -> str {
+    let lines: Vec<str> = ["Checked this machine, ${h.checked_pods} pods and ${h.checked_machines} other machines"]
+    if h.healthy { lines.push("No faults found") }
+    for f in h.faults { lines.push(fault_text(f)) }
+    if h.more_faults > 0 { lines.push("${h.more_faults} more faults are not shown") }
+    for w in h.warnings { lines.push("Warning: ${quoted(w)}") }
+    std.text.join(lines, "\n")
+}
+
+/// The answer to a change for people. A preview ends with the exact command that confirms it.
+fn change_text(a: ChangeAnswer) -> str {
+    let lines: Vec<str> = []
+    if a.effects is .Some(effects) {
+        lines.push(if a.changed { "Done:" } else { "Nothing changed yet. This will happen:" })
+        for line in effects.lines { lines.push("- $line") }
+    } else {
+        lines.push("Nothing to change")
+    }
+    for warning in a.warnings { lines.push("Warning: $warning") }
+    if a.confirm != "" { lines.push("To confirm: ${if a.next[0].needs == "owner" { "" } else { "vas " }}${a.next[0].action}") }
+    std.text.join(lines, "\n")
+}
+
+@derive(std.Json, Copy)
+struct AnyAnswer { ok: bool }
+
+/// Asks the running Vas. The exit status is 0 when it did what was asked, and 2 otherwise.
+fn ask_tool(socket: str, call: ToolCall) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let answer = ask_server(socket, call)?
+        let is_ok = (std.json.decode<AnyAnswer>(answer) ?? AnyAnswer { ok: false }).ok
+        (if is_ok { 0 } else { 2 }, answer)
+    } catch {
+        ServerSilent { .. } => (2, failure("SERVER_NOT_RUNNING", "nothing answers at $socket. Pods and tunnels keep working without it", [owner_step("sudo systemctl restart vas")])),
+        NotAllowed { .. } => (2, failure("NOT_ALLOWED", "this user may not open $socket", [owner_step("add the user to the group vas")])),
+    }
+}
+
+// From Nekyia, src/report.blood, commit 3031ece.
+
+/// The answer of the command. The file has the report.
+@derive(std.Json)
+struct SavedReport { v: u64, ok: bool, file: str, note: str }
+
+const SAVED_NOTE: str = "Nothing was sent. The owner must see the exact text of this file before anyone sends it"
+
+/// Saves the report as a new file that only this user can read. Anything that is already at that
+/// place stays, also a link.
+fn save_report(folder: str, answer: str, json: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Clock } {
+    // Some systems allow no colon in a name.
+    let time = std.time.format_rfc3339(std.sys.Clock.wall()).replace(":", "-")
+    let file = "vas-report-${time[0..19]}Z.json"
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/$file"), .CreateNew, 0o600)?
+        errdefer std.sys.Fs.remove("$folder/$file") ?? ()
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(answer))?
+        (0, if json { std.json.encode(SavedReport { v: 1, ok: true, file, note: SAVED_NOTE }) } else { "Saved: $file\n$SAVED_NOTE" })
+    } catch { std.sys.IoError { .. } => (2, failure("REPORT_NOT_SAVED", "The report cannot be written into the current folder, or a file with its name exists already", [read_step("run report in a folder where this user can write")])) }
+}

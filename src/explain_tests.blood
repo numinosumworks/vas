@@ -1,0 +1,118 @@
+namespace vas
+
+/// What one test says about the machines: m1 is this one.
+fn facts() -> Facts {
+    let peers: Vec<Peer> = [Peer { name: "m2", silent: 0, spoke: true, large: true }, Peer { name: "m3", silent: 0, spoke: true, large: true }]
+    Facts { me: "m1", w: two_others(), state: State {}, checks: [], homes: HomeState { first: "192.168.77.240", last: "192.168.77.250", peers, addresses: [Home1 { address: ONE_HOME, service: "web/a", holder: "m2", here: false }] } }
+}
+
+fn here_point(f: Facts, text: str) -> Point needs { Cluster, std.sys.Fs } { find_point(f, text) ?? Point { kind: .Internet, title: "?" } }
+
+/// The step that fails, or nothing.
+fn failed_step(f: Facts, from: str, to: str) -> str needs { Cluster, std.sys.Fs, std.sys.Process, Home } {
+    let t = Trace {}
+    try {
+        follow(f, here_point(f, from), here_point(f, to), mut t)?
+        "works"
+    } catch {
+        Broken { step, machine, .. } => "$step $machine",
+        Refused { code, .. } => code,
+    }
+}
+
+test "explain knows what an address, a name and a word stand for" {
+    provide { std.sys.MemFs() } { provide { FixedCluster() } {
+        let f = facts()
+        for (text, kind, machine) in [("here", PointKind.Machine, "m1"), ("m2", PointKind.Machine, "m2"), ("192.168.77.13", PointKind.Machine, "m3"), ("10.42.1.1", PointKind.Machine, "m2"), ("10.42.1.7", PointKind.Pod, "m2"), ("10.42.9.7", PointKind.Pod, ""), (ONE_HOME, PointKind.HomeAddress, ""), ("9.9.9.9", PointKind.Internet, ""), ("internet", PointKind.Internet, ""), ("home", PointKind.HomeNetwork, "")] {
+            let p = here_point(f, text)
+            assert p.kind == kind && p.machine == machine
+        }
+        for text in ["", "m9", "web/shop", "../../secrets/x", "web/a?b", "a/b/c", "10.42.1.300"] {
+            let code = try {
+                let _ = find_point(f, text)?
+                ""
+            } catch { Refused { code, .. } => code }
+            assert code == "NOT_FOUND"
+        }
+        // A name never becomes another path of the cluster.
+        assert !asked().contains("secrets") && !asked().contains("?b")
+    } }
+}
+
+test "explain names the first step that fails" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        let f = facts()
+        for (step, about) in [("forwarding", ""), ("bridge", ""), ("firewall-table", ""), ("tunnel", "")] {
+            let g = facts()
+            g.checks = [Check { step: step.clone(), code: "NETWORK_CHANGED", about: about.clone(), cause: "x" }]
+            assert failed_step(g, "here", "m2") == "$step m1"
+            let r = facts()
+            r.homes.peers[0].checks = [Check { step: step.clone(), code: "NETWORK_CHANGED", about: "", cause: "x" }]
+            assert failed_step(r, "m3", "10.42.1.7") == "$step m2"
+        }
+        let g = facts()
+        g.checks = [Check { step: "route", code: "NETWORK_CHANGED", about: "m2", cause: "x" }]
+        assert failed_step(g, "here", "10.42.1.7") == "route m1" && failed_step(g, "here", "10.42.2.7") != "route m1"
+        g.checks = []
+        g.homes.peers[0].large = false
+        assert failed_step(g, "here", "m2") == "large-packets m2"
+        g.homes.peers[1].checks = [Check { step: "tunnel", code: "MACHINE_UNREACHABLE", about: "m2", cause: "x" }]
+        g.homes.peers[0].large = true
+        assert failed_step(g, "m3", "10.42.1.7") == "tunnel m3"
+        g.w.others = g.w.others.slice(0, 1)
+        g.state.faults = [Fault { code: "MACHINE_NOT_ACCEPTED", machine: "m3", cause: "new" }]
+        assert failed_step(g, "here", "m3") == "accepted m3"
+        // A pod that no machine has, and one that its machine does not know.
+        assert failed_step(f, "here", "10.42.9.7") == "pod " && failed_step(f, "10.42.0.7", "m2") == "pod m1"
+        // Without an answer at the end.
+        assert failed_step(f, "here", "m2") == "answer "
+        // The home network reaches no pod directly, and nothing begins at the internet.
+        assert failed_step(f, "home", "10.42.1.7") == "BAD_INPUT" && failed_step(f, "internet", "here") == "BAD_INPUT"
+    } }
+}
+
+test "explain tells a machine without power from a tunnel that is blocked" {
+    for step in ["works", "machine m2"] {
+        let answers: Vec<str> = if step == "works" { ["m2"] } else { [] }
+        provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("ip", answers.clone()), FixedCluster() } {
+            std.sys.write_text("/calls", "ip\n")?
+            let g = facts()
+            g.homes.peers[0].silent = 100
+            let said = failed_step(g, "here", "m2")
+            assert if step == "works" { said == "answer " } else { said == step }
+        } }
+    }
+}
+
+test "explain says why a service is not reachable from home" {
+    let f = facts()
+    let s = Service { metadata: ServiceMeta { name: "a", space: "web" }, spec: ServiceSpec { kind: "LoadBalancer" }, status: ServiceStatus { loadBalancer: LoadBalancer { ingress: [Ingress { ip: ONE_HOME }] } } }
+    assert home_step(f, s) == "m2"
+    let other = s.clone()
+    other.spec.kind = "ClusterIP"
+    assert home_step(f, other) == "home-address"
+    let away = s.clone()
+    away.status.loadBalancer.ingress = [Ingress { ip: "192.168.77.9" }]
+    assert home_step(f, away) == "home-address"
+    let none = facts()
+    none.homes.addresses[0].holder = ""
+    assert home_step(none, s) == "holder"
+    let busy = facts()
+    busy.homes.faults = [Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the device 52:54:00:ab:cd:ef already has the address $ONE_HOME, so Vas does not use it" }]
+    assert home_step(busy, s) == "other-device"
+    busy.homes.faults = [Fault { code: "ADDRESS_IN_USE", machine: "", cause: "the service web/a asks for $ONE_HOME, and another device has it" }]
+    assert home_step(busy, s) == "other-device"
+    let asks = facts()
+    asks.homes.faults = [Fault { code: "BAD_INPUT", machine: "", cause: "the service web/a asks for an address outside the range of the owner" }]
+    assert home_step(asks, s) == "home-address"
+}
+
+fn home_step(f: Facts, s: Service) -> str {
+    let t = Trace {}
+    home_ok(f, s, mut t) catch { Broken { step, .. } => step }
+}
+
+test "rules of other programs that drop unknown traffic are named, and those of Vas are not" {
+    let text = "table ip filter {\n\tchain FORWARD {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy accept;\n\t}\n}\ntable ip vas {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n}\n"
+    assert walls_in(text, "forward") == ["the chain FORWARD in the table ip filter"] && walls_in(text, "input").is_empty()
+}

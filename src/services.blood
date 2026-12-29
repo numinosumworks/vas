@@ -104,7 +104,7 @@ struct SliceMeta { @std.Json(rename: "namespace") space: str, labels: Map<str, s
 @derive(std.Json, Copy)
 struct Conditions { ready: Option<bool> = .None }
 @derive(std.Json)
-struct Endpoint { nodeName: str = "", conditions: Conditions = Conditions {} }
+struct Endpoint { addresses: Vec<str> = [], nodeName: str = "", conditions: Conditions = Conditions {} }
 @derive(std.Json)
 struct Slice { metadata: SliceMeta, endpoints: Option<Vec<Endpoint>> = .None }
 @derive(std.Json)

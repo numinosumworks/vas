@@ -3,14 +3,51 @@ namespace vas
 /// What the owner decided for all machines. It is stored on each machine and not in the cluster, and
 /// machines tell each other the newest one through the tunnel.
 @derive(std.Json, std.Eq)
-struct Shared {
+struct Decision {
     v: u64 = 1,
     /// Grows with every decision, so that the newest one is known.
     epoch: u64 = 0,
     first: str = "",
     last: str = "",
     paused: bool = false,
+    /// How many changes tools can make in an hour, on each machine.
+    limit: u64 = 10,
 }
+
+/// What one machine sees of its own network and tells the others, so that `explain` works from anywhere.
+@derive(std.Json, std.Eq)
+struct Check {
+    step: str,
+    code: str,
+    /// The address of a pod, the name of a machine, or empty for the machine itself.
+    about: str,
+    cause: str,
+}
+
+/// What this machine knows of another one through the tunnel.
+@derive(std.Json)
+struct Peer {
+    name: str,
+    /// Seconds since its last message, or since the start when there was none.
+    silent: u64,
+    /// Whether it ever sent something since the start.
+    spoke: bool,
+    /// Whether a large message came back lately. It counts only while `silent` is small.
+    large: bool,
+    checks: Vec<Check> = [],
+}
+
+/// The same as `Peer`, by the clock of this machine.
+struct Heard { at: u64, large: u64, since: u64, spoke: bool = false, checks: Vec<Check> = [] }
+
+const CHECKS: str = "/run/vas/checks.json"
+/// Without a message for this time, a machine counts as not reachable.
+const SILENT_SECONDS: u64 = 15
+/// Larger than any packet, so that Linux fills several packets with it.
+const LARGE: u64 = 3000
+const LARGE_EVERY: u64 = 10_000_000_000
+const LARGE_LATE: u64 = 45_000_000_000
+const MOST_CHECKS: u64 = 20
 
 const SHARED: str = "/var/lib/vas/shared.json"
 const HOMES: str = "/run/vas/homes.json"
@@ -34,13 +71,18 @@ struct Busy { address: str, mac: str }
 @derive(std.Json)
 struct Talk {
     v: u64 = 1,
-    shared: Shared,
+    shared: Decision,
     /// The time of the question by the clock of the machine that asks. The answer repeats it.
     sent: u64 = 0,
     keep: Vec<str> = [],
     take: Vec<str> = [],
     yes: Vec<str> = [],
     busy: Vec<Busy> = [],
+    /// Only a text that makes the message large. The answer repeats it.
+    @std.Json(omit_empty)
+    large: str = "",
+    is_answer: bool = false,
+    checks: Vec<Check> = [],
 }
 
 @derive(std.Json, std.Eq)
@@ -48,14 +90,14 @@ struct Home1 { address: str, service: str, holder: str, here: bool }
 
 /// What `addresses` shows.
 @derive(std.Json)
-struct HomeState { v: u64 = 1, first: str = "", last: str = "", paused: bool = false, addresses: Vec<Home1> = [], faults: Vec<Fault> = [] }
+struct HomeState { v: u64 = 1, first: str = "", last: str = "", paused: bool = false, addresses: Vec<Home1> = [], faults: Vec<Fault> = [], peers: Vec<Peer> = [] }
 
 struct Held { version: str, holder: str, next: str }
 
 /// Everything the loop remembers between two rounds.
 struct Homes {
     keeper: Keeper,
-    shared: Shared,
+    shared: Decision,
     server: bool = false,
     looked: u64 = 0,
     nodes: Vec<str> = [],
@@ -70,27 +112,39 @@ struct Homes {
     announce: Map<str, (u64, u64)> = Map.new(),
     /// Until when Linux has each address on the bridge.
     shown: Map<str, u64> = Map.new(),
+    heard: Map<str, Heard> = Map.new(),
+    asked_large: u64 = 0,
     faults: Vec<Fault> = [],
 }
 
-fn read_shared() -> Shared needs { std.sys.Fs } { std.json.decode<Shared>(std.sys.Fs.read_text(SHARED) ?? "") ?? Shared {} }
+fn read_shared() -> Decision needs { std.sys.Fs } { std.json.decode<Decision>(std.sys.Fs.read_text(SHARED) ?? "") ?? Decision {} }
 
-fn Shared.range(s: Shared) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
+fn Decision.range(s: Decision) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
 
 /// Whether `b` is newer than `a`. When two have the same number, all machines choose the same one,
 /// and an emergency stop wins.
-fn is_newer(a: Shared, b: Shared) -> bool {
+/// A stop wins, so that it is never lost.
+fn is_newer(a: Decision, b: Decision) -> bool {
     if b.epoch > MOST_EPOCH { return false }
     if a.epoch != b.epoch { return b.epoch > a.epoch }
     if a.paused != b.paused { return b.paused }
-    "${b.first} ${b.last}".cmp("${a.first} ${a.last}") == .Greater
+    "${b.first} ${b.last} ${b.limit}".cmp("${a.first} ${a.last} ${a.limit}") == .Greater
+}
+
+/// Stores a decision, unless a newer one is there already. Returns the one that counts now.
+fn save_decision(s: Decision) -> Decision needs { std.sys.Fs } fails { Refused } {
+    let lock = std.sys.Fs.lock_path("/run/vas/shared.lock") catch { std.sys.IoError { .. } => fail broken_folder() }
+    defer lock.release()
+    let now = read_shared()
+    if !is_newer(now, s) { return now }
+    write_private(SHARED, std.json.encode(s))?
+    s.clone()
 }
 
 /// Remembers a newer decision, also for the next start.
-fn Homes.learn(mut h: Homes, s: Shared) needs { std.sys.Fs } {
+fn Homes.learn(mut h: Homes, s: Decision) needs { std.sys.Fs } {
     if !is_newer(h.shared, s) { return }
-    write_private(SHARED, std.json.encode(s)) catch { Refused { .. } => return }
-    h.shared = s.clone()
+    h.shared = save_decision(s) catch { Refused { .. } => return }
 }
 
 /// Reads a message from the machine `from`, and returns the answer, or nothing.
@@ -98,13 +152,41 @@ fn Homes.hear(mut h: Homes, from: str, text: str, now: u64) -> str needs { std.s
     let t = std.json.decode<Talk>(text) catch { std.json.Bad { .. } => return "" }
     h.learn(t.shared)
     let range = h.shared.range()
+    let known = h.heard.get_cloned(from) ?? Heard { at: now, large: 0, since: now }
+    known.at = now
+    known.spoke = true
+    if t.is_answer { if t.large != "" { known.large = now } } else { known.checks = plain_checks(t.checks) }
+    h.heard.insert(from.clone(), known)
     for b in t.busy { if range.allows(b.address) && is_mac(b.mac) { h.busy.insert(b.address.clone(), (now + BUSY, b.mac.clone())) } }
     for a in t.yes { if range.allows(a) { h.keeper.receive(from, a, t.sent, now) } }
     let yes: Vec<str> = []
     for a in t.keep { if range.allows(a) && h.keeper.promise(from, a, .Keep, h.server, now) { yes.push(a.clone()) } }
     for a in t.take { if range.allows(a) && h.keeper.promise(from, a, .Take, h.server, now) { yes.push(a.clone()) } }
-    if yes.is_empty() { return "" }
-    std.json.encode(Talk { shared: h.shared.clone(), sent: t.sent, yes })
+    if yes.is_empty() && (t.is_answer || t.large == "") { return "" }
+    std.json.encode(Talk { shared: h.shared.clone(), sent: t.sent, yes, is_answer: true, large: if t.is_answer || t.large.len() > LARGE { "" } else { t.large.clone() } })
+}
+
+/// Another machine can be broken or taken over, so its words are cut short.
+fn plain_checks(all: Vec<Check>) -> Vec<Check> {
+    all.slice(0, std.num.min(all.len(), MOST_CHECKS)).map { c => Check { step: shorten(c.step, 40), code: shorten(c.code, 40), about: shorten(c.about, 253), cause: shorten(c.cause, 300) } }
+}
+
+/// A text of at most `most` bytes, without control characters.
+fn shorten(text: str, most: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text[0..text.floor_char_boundary(std.num.min(most, text.len()))]) { out.push_byte(if b < ' ' || b == 127 { ' ' } else { b }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What this machine knows of the others now.
+fn Homes.peers(mut h: Homes, w: Wanted, now: u64) -> Vec<Peer> {
+    let found: Vec<Peer> = []
+    for o in w.others {
+        if !h.heard.contains(o.name) { h.heard.insert(o.name.clone(), Heard { at: now, large: 0, since: now }) }
+        let x = h.heard.get_cloned(o.name) ?? Heard { at: now, large: 0, since: now }
+        found.push(Peer { name: o.name.clone(), silent: (now - std.num.min(now, x.at)) / A_SECOND, spoke: x.spoke, large: now < std.num.max(x.large, x.since) + LARGE_LATE, checks: x.checks.clone() })
+    }
+    found
 }
 
 fn is_mac(text: str) -> bool {
@@ -343,10 +425,16 @@ fn Homes.round(mut h: Homes, w: Wanted, accepted: Accepted) -> Vec<Letter> needs
     } else if !range.all().is_empty() && device == "" {
         h.faults.push(Fault { code: "NOT_READY", machine: me.clone(), cause: "this machine has no address in the network of the range, so it holds no home address" })
     }
-    h.save_state()
+    let now = std.sys.Clock.now()
+    let peers = h.peers(w, now)
+    for p in peers { if p.silent < SILENT_SECONDS && p.spoke && !p.large { h.faults.push(Fault { code: "LARGE_PACKETS_LOST", machine: p.name.clone(), cause: "small packets reach this machine and come back, and large ones do not" }) } }
+    h.save_state(peers)
+    let is_large = now >= h.asked_large + LARGE_EVERY
+    if is_large { h.asked_large = now }
+    let checks = std.json.decode<Vec<Check>>(std.sys.Fs.read_text(CHECKS) ?? "[]") ?? []
     let busy: Vec<Busy> = []
     for a in h.busy_now() { busy.push(Busy { mac: (h.busy.get_cloned(a) ?? (0, "")).1.clone(), address: a.clone() }) }
-    let text = std.json.encode(Talk { shared: h.shared.clone(), sent: std.sys.Clock.now(), keep, take, busy })
+    let text = std.json.encode(Talk { shared: h.shared.clone(), sent: std.sys.Clock.now(), keep, take, busy, checks: plain_checks(checks), large: if is_large { std.text.repeat("x", LARGE) } else { "" } })
     let letters: Vec<Letter> = []
     for o in w.others { if parse_range(o.range) is .Some(r) { letters.push(Letter { to: r.at(1), text: text.clone() }) } }
     letters
@@ -398,9 +486,9 @@ fn Homes.announce_all(mut h: Homes, device: str) needs { std.sys.Process, std.sy
     let _ = std.tasks.par_map(due, { a => (run("arping", ["-U", "-c", "1", "-w", "1", "-I", device.clone(), a.clone()]) ?? "").len() })
 }
 
-fn Homes.save_state(h: Homes) needs { std.sys.Fs, std.sys.Clock } {
+fn Homes.save_state(h: Homes, peers: Vec<Peer>) needs { std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    let s = HomeState { first: h.shared.first.clone(), last: h.shared.last.clone(), paused: h.shared.paused }
+    let s = HomeState { first: h.shared.first.clone(), last: h.shared.last.clone(), paused: h.shared.paused, peers: peers.clone() }
     for one in h.services {
         let address = one.address()
         if !h.shared.range().allows(address) { continue }

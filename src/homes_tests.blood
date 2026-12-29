@@ -41,7 +41,7 @@ fn start_homes(first: str) -> Homes needs { std.sys.Fs, std.sys.Clock } fails { 
     for folder in ["/run/vas", "/var/lib/vas"] { std.sys.Fs.make_dir_all(folder)? }
     // The clock of a real machine never starts at zero.
     std.sys.Clock.sleep(std.time.millis(100_000))
-    if first != "" { write_private(SHARED, std.json.encode(Shared { epoch: 1, first: first.clone(), last: "192.168.77.250" }))? }
+    if first != "" { write_private(SHARED, std.json.encode(Decision { epoch: 1, first: first.clone(), last: "192.168.77.250" }))? }
     Homes { keeper: keeper("m1", std.sys.Clock.now()), shared: read_shared() }
 }
 
@@ -53,7 +53,7 @@ fn rounds(mut h: Homes, n: u64) needs { Cluster, std.sys.Fs, std.sys.Process, st
         std.sys.Clock.sleep(std.time.millis(1000))
         let yes = t.take.clone()
         for a in t.keep { yes.push(a.clone()) }
-        if !there("/silent") { let _ = h.hear("m2", std.json.encode(Talk { shared: Shared {}, sent: t.sent, yes }), std.sys.Clock.now()) }
+        if !there("/silent") { let _ = h.hear("m2", std.json.encode(Talk { shared: Decision {}, sent: t.sent, yes }), std.sys.Clock.now()) }
     }
 }
 
@@ -164,14 +164,14 @@ test "in an emergency stop no service gets a new address" {
 }
 
 test "the newest decision wins on every machine, and an emergency stop wins a tie" {
-    let a = Shared { epoch: 4, first: "192.168.77.240", last: "192.168.77.250" }
-    assert is_newer(a, Shared { epoch: 5 }) && !is_newer(a, Shared { epoch: 3, paused: true }) && !is_newer(a, a)
-    let stopped = Shared { epoch: 4, first: "192.168.77.240", last: "192.168.77.250", paused: true }
+    let a = Decision { epoch: 4, first: "192.168.77.240", last: "192.168.77.250" }
+    assert is_newer(a, Decision { epoch: 5 }) && !is_newer(a, Decision { epoch: 3, paused: true }) && !is_newer(a, a)
+    let stopped = Decision { epoch: 4, first: "192.168.77.240", last: "192.168.77.250", paused: true }
     assert is_newer(a, stopped) && !is_newer(stopped, a)
-    let other = Shared { epoch: 4, first: "192.168.77.240", last: "192.168.77.251" }
+    let other = Decision { epoch: 4, first: "192.168.77.240", last: "192.168.77.251" }
     assert is_newer(a, other) != is_newer(other, a)
     // A number that is too large would block every later decision.
-    assert !is_newer(a, Shared { epoch: std.u64.MAX })
+    assert !is_newer(a, Decision { epoch: std.u64.MAX })
 }
 
 test "a message that is wrong changes nothing and gets no answer" {
@@ -181,8 +181,8 @@ test "a message that is wrong changes nothing and gets no answer" {
         let now = std.sys.Clock.now()
         for text in ["", "{}", "[]", "{\"shared\":{}}", "{\"shared\":{\"epoch\":1},\"take\":[\"192.168.77.1\",\"10.42.0.1\",\"; reboot\"]}"] { assert h.hear("m2", text, now) == "" }
         assert h.keeper.books.is_empty()
-        assert h.hear("m2", std.json.encode(Talk { shared: Shared {}, sent: 7, take: [ONE_HOME] }), now).contains("\"yes\":[\"$ONE_HOME\"]")
+        assert h.hear("m2", std.json.encode(Talk { shared: Decision {}, sent: 7, take: [ONE_HOME] }), now).contains("\"yes\":[\"$ONE_HOME\"]")
         // The same address is not promised to a second machine.
-        assert h.hear("m3", std.json.encode(Talk { shared: Shared {}, sent: 7, take: [ONE_HOME] }), now) == ""
+        assert h.hear("m3", std.json.encode(Talk { shared: Decision {}, sent: 7, take: [ONE_HOME] }), now) == ""
     }
 }

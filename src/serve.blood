@@ -49,7 +49,7 @@ fn change_to(w: Wanted, me: str) -> Vec<str> needs { Cluster, std.sys.Fs, std.sy
     let taken = std.json.decode<Taken>(std.sys.Fs.read_text(TAKEN) ?? "") ?? Taken { text: "", time: 0 }
     if taken.text == text && now_seconds() - taken.time < DAY { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "this change broke a connection and was undone. Vas does not try it again by itself" } }
     if !take_lease("/run/vas", "vas-change", me, CHANGE_SECONDS)? { fail not_ready("another machine changes its network now") }
-    let done = try apply(w)
+    let done = try apply(w, false)
     // The lease ends by itself when the cluster does not answer now.
     give_lease("vas-change", me) ?? ()
     let changed = match done {
@@ -74,20 +74,89 @@ fn one_round() -> State needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Cl
     // First what this machine already had. That needs no cluster, and no permission from another machine.
     let saved = saved_wanted()
     if saved is .Some(w) {
-        try { state.changed = apply(w)? } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: me.clone(), cause }) }
+        try { state.changed = apply(w, true)? } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: me.clone(), cause }) }
     }
     try {
         let nodes = read_object(NODES)? ?? ""
         let keys = read_object(KEYS)? ?? ""
         let before: Vec<Other> = if saved is .Some(w) { w.others.clone() } else { [] }
-        let found = machines_from(ClusterSays { me: me.clone(), nodes, keys: keys.clone() }, accepted, before)?
+        let found = machines_from(ClusterSays { me: me.clone(), nodes: nodes.clone(), keys: keys.clone() }, accepted, before)?
         for f in found.faults { state.faults.push(f.clone()) }
         if saved != .Some(found.wanted.clone()) {
             for kind in change_to(found.wanted, me)? { state.changed.push(kind.clone()) }
         }
         share_key(me, keys)?
+        let ignored = rules_not_enforced(nodes, read_object(POLICIES)? ?? "")
+        if ignored != "" { state.faults.push(Fault { code: "RULES_NOT_ENFORCED", machine: "", cause: ignored }) }
     } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: me.clone(), cause }) }
+    if saved is .Some(w) { look_at_silent(w, mut state) }
+    let checks = check_here(saved_wanted() ?? Wanted { range: "", cluster: "" })
+    for f in state.faults { if f.code == "MACHINE_UNREACHABLE" { checks.push(Check { step: "tunnel", code: f.code.clone(), about: f.machine.clone(), cause: f.cause.clone() }) } }
+    write_private(CHECKS, std.json.encode(checks)) ?? ()
     state
+}
+
+const POLICIES: str = "/apis/networking.k8s.io/v1/networkpolicies"
+
+@derive(std.Json)
+struct Policy { metadata: ServiceMeta }
+@derive(std.Json)
+struct PolicyList { items: Vec<Policy> }
+
+/// Says which rules for traffic between pods have no effect, or nothing when k3s takes care of them.
+/// k3s writes on each machine with which words it was started.
+fn rules_not_enforced(nodes: str, policies: str) -> str {
+    let rules = std.json.decode<PolicyList>(policies) ?? PolicyList { items: [] }
+    let machines = std.json.decode<NodeList>(nodes) ?? NodeList { items: [] }
+    if rules.items.is_empty() { return "" }
+    let words = machines.items.map { n => n.metadata.annotations.get_cloned("k3s.io/node-args") ?? "" }
+    let is_off = words.any({ w => is_switched_on(w, "--disable-network-policy") })
+    if !is_off && words.any({ w => w != "" }) { return "" }
+    let names = rules.items.map { p => shorten("${p.metadata.space}/${p.metadata.name}", 200) }
+    "${names.len()} rules for traffic between pods have no effect: ${std.text.join(names.slice(0, std.num.min(names.len(), 10)), ", ")}"
+}
+
+fn is_switched_on(words: str, name: str) -> bool {
+    let all = std.json.decode<Vec<str>>(words) ?? []
+    for i in 0..all.len() {
+        if all[i] == "$name=true" { return true }
+        if all[i] == name { return (all.get_cloned(i + 1) ?? "") != "false" }
+    }
+    false
+}
+
+/// Says why another machine is silent, and builds its tunnel again when only that does not work.
+fn look_at_silent(w: Wanted, mut state: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } {
+    for p in read_homes().peers {
+        if p.silent < SILENT_SECONDS { continue }
+        let .Some(o) = w.others.find({ o => o.name == p.name }) else { continue }
+        if tunnel_works(o) {
+            state.faults.push(Fault { code: "MACHINE_NOT_READY", machine: o.name.clone(), cause: "its tunnel works, but Vas does not answer there" })
+            continue
+        }
+        let is_there = answers_at_home(o)
+        state.faults.push(Fault { code: "MACHINE_UNREACHABLE", machine: o.name.clone(), cause: if is_there { "it answers on the home network, but nothing comes through its tunnel" } else { "it does not answer on the home network, so it is off or cut off" } })
+        if !is_there || p.silent < REBUILD_SECONDS { continue }
+        try {
+            rebuild_tunnel(o, w)?
+            state.changed.push("tunnel to ${o.name}")
+        } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: o.name.clone(), cause }) }
+    }
+}
+
+const REBUILD_SECONDS: u64 = 60
+
+fn read_homes() -> HomeState needs { std.sys.Fs } { std.json.decode<HomeState>(std.sys.Fs.read_text(HOMES) ?? "") ?? HomeState {} }
+
+/// Whether anything answers through the tunnel. A closed port answers too.
+fn tunnel_works(o: Other) -> bool needs { Home } {
+    let .Some(range) = parse_range(o.range) else { return false }
+    !Home.answering([Way { name: o.name.clone(), address: range.at(1), device: TUNNEL, ports: [PEER_PORT, 22, 10250] }]).is_empty()
+}
+
+fn answers_at_home(o: Other) -> bool needs { std.sys.Process, Home } {
+    let .Some(own) = own_beside(read_home(), o.address) else { return false }
+    !Home.answering([Way { name: o.name.clone(), address: o.address.clone(), device: own.device.clone(), ports: [] }]).is_empty()
 }
 
 /// The key of a machine that waits for the owner, from the last round of the service.
@@ -103,14 +172,40 @@ fn accept_waiting(name: str, confirm: str) needs { std.sys.Fs } fails { Refused 
     write_private(ACCEPTED, std.json.encode(accept(read_accepted()?, name, confirm)?))?
 }
 
+const SOCKET: str = "/run/vas/vas.sock"
+
 /// The service. It can be stopped at any moment: every change takes itself back.
-fn serve() needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
+fn serve() needs { Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
+    std.sys.Fs.make_dir_all("/run/vas") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "/run/vas cannot be made" } }
+    log_event(LogEvent { event: "start", about: VERSION })
     // A change of the network can take minutes, and home addresses must be renewed every few seconds.
-    let _ = all { serve_task(true)?, serve_task(false)? }
+    let _ = all { serve_task(true), serve_task(false), serve_tools() }
 }
 
-fn serve_task(is_homes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
-    std.sys.Fs.make_dir_all("/run/vas") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "/run/vas cannot be made" } }
+/// Answers commands and agents. Without the socket the network still works, so this tries again.
+fn serve_tools() needs { Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    while true {
+        try {
+            let socket = open_socket(SOCKET)?
+            defer std.sys.Net.close_quiet(move socket)
+            accept_tools(socket, CALL_MS)
+        } catch { NoSocket { path } => log_event(LogEvent { event: "no socket", about: path, code: "SYSTEM_FAILED" }) }
+        std.sys.Clock.sleep(std.time.millis(ROUND_MS))
+    }
+}
+
+/// Logs the faults and addresses of `now` that were not there in `before`.
+fn log_new_faults(event: str, before: State, now: State) needs { Log, std.sys.Clock } {
+    for f in now.faults { if !before.faults.contains(f) { log_event(LogEvent { event: event.clone(), about: f.machine.clone(), code: f.code.clone(), cause: f.cause.clone() }) } }
+}
+
+fn log_new_addresses(event: str, before: HomeState, now: HomeState) needs { Log, std.sys.Clock } {
+    for a in now.addresses { if a.here && !before.addresses.any({ x => x.address == a.address && x.here }) { log_event(LogEvent { event: event.clone(), about: a.address.clone() }) } }
+}
+
+fn serve_task(is_homes: bool) needs { Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } {
+    let before = State {}
+    let had = HomeState {}
     while true {
         let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
         provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
@@ -125,7 +220,16 @@ fn serve_task(is_homes: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock
                     continue
                 }
                 while (read_access() ?? access) == access {
-                    write_private(STATE, std.json.encode(one_round())) ?? ()
+                    let now = one_round()
+                    let has = read_homes()
+                    write_private(STATE, std.json.encode(now)) ?? ()
+                    for kind in now.changed { log_event(LogEvent { event: "network changed", about: kind.clone() }) }
+                    log_new_faults("fault", before, now)
+                    log_new_faults("fault ended", now, before)
+                    log_new_addresses("address held here", had, has)
+                    log_new_addresses("address not held here any more", has, had)
+                    before = now
+                    had = has
                     std.sys.Clock.sleep(std.time.millis(ROUND_MS))
                 }
             }

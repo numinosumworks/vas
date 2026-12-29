@@ -1,0 +1,184 @@
+namespace vas
+
+@derive(std.Json, std.JsonSchema)
+struct FaultReport {
+    code: str,
+    /// The machine or pod that it is about, or empty.
+    about: str,
+    cause: str,
+    next: Vec<Step>,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct MachineReport {
+    name: str,
+    address: str,
+    pods: str,
+    /// `this`, `ok`, `silent` or `waiting`.
+    state: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct StatusReport {
+    v: u64 = 1,
+    ok: bool = true,
+    version: str,
+    running_seconds: u64,
+    machine: str,
+    machines: Vec<MachineReport>,
+    pods_here: u64,
+    range_first: str,
+    range_last: str,
+    addresses_in_use: u64,
+    paused: bool,
+    change_limit: u64,
+    changes_left: Option<u64>,
+    faults: Vec<FaultReport>,
+    more_faults: u64,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct AddressReport {
+    address: str,
+    service: str,
+    /// The machine that answers for it, or empty.
+    holder: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct AddressList { v: u64 = 1, ok: bool = true, range_first: str, range_last: str, free: u64, addresses: Vec<AddressReport>, faults: Vec<FaultReport> }
+
+@derive(std.Json, std.JsonSchema)
+struct HealthReport { v: u64 = 1, ok: bool = true, healthy: bool, checked_pods: u64, checked_machines: u64, faults: Vec<FaultReport>, more_faults: u64, warnings: Vec<str> }
+
+const MOST_FAULTS: u64 = 50
+
+fn fault_report(f: Fault) -> FaultReport { FaultReport { code: f.code.clone(), about: f.machine.clone(), cause: shorten(f.cause, 1000), next: next_for(f.code, f.machine) } }
+
+/// Everything that the last rounds found, on this machine and on the others.
+fn known_faults(homes: HomeState) -> Vec<FaultReport> needs { std.sys.Fs } {
+    let state = std.json.decode<State>(std.sys.Fs.read_text(STATE) ?? "") ?? State {}
+    let found = state.faults.map { f => fault_report(f) }
+    for f in homes.faults { found.push(fault_report(f)) }
+    for p in homes.peers { for c in p.checks { if p.silent < SILENT_SECONDS { found.push(FaultReport { code: c.code.clone(), about: p.name.clone(), cause: if c.about == "" { c.cause.clone() } else { "${c.about}: ${c.cause}" }, next: next_for(c.code, c.about) }) } } }
+    found
+}
+
+fn first_of(all: Vec<FaultReport>) -> Vec<FaultReport> { all.slice(0, std.num.min(all.len(), MOST_FAULTS)) }
+
+fn status_answer(started: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let homes = read_homes()
+    let w = saved_wanted() ?? Wanted { range: "", cluster: "" }
+    let me = (read_accepted() ?? Accepted { v: 1, me: "", cluster: "" }).me
+    let machines: Vec<MachineReport> = [MachineReport { name: me.clone(), address: "", pods: w.range.clone(), state: "this" }]
+    for o in w.others {
+        let is_ok = homes.peers.any { p => p.name == o.name && p.silent < SILENT_SECONDS && p.spoke }
+        machines.push(MachineReport { name: o.name.clone(), address: o.address.clone(), pods: o.range.clone(), state: if is_ok { "ok" } else { "silent" } })
+    }
+    let faults = known_faults(homes)
+    for f in faults { if f.code == "MACHINE_NOT_ACCEPTED" && !machines.any({ m => m.name == f.about }) { machines.push(MachineReport { name: f.about.clone(), address: "", pods: "", state: "waiting" }) } }
+    let s = read_shared()
+    std.json.encode(StatusReport {
+        version: VERSION, running_seconds: (std.sys.Clock.now() - started) / A_SECOND, machine: me, machines,
+        pods_here: (holders() ?? []).len(), range_first: s.first.clone(), range_last: s.last.clone(),
+        addresses_in_use: homes.addresses.len(), paused: s.paused, change_limit: limit_of(s),
+        changes_left: (try changes_left()).ok().map { move found => found.0 },
+        faults: first_of(faults), more_faults: faults.len() - first_of(faults).len(),
+    })
+}
+
+fn addresses_answer() -> str needs { std.sys.Fs } {
+    let homes = read_homes()
+    let all = (HomeRange { first: homes.first.clone(), last: homes.last.clone() }).all().len()
+    std.json.encode(AddressList {
+        range_first: homes.first.clone(), range_last: homes.last.clone(), free: all - std.num.min(all, homes.addresses.len()),
+        addresses: homes.addresses.map { a => AddressReport { address: a.address.clone(), service: a.service.clone(), holder: a.holder.clone() } },
+        faults: homes.faults.filter({ f => f.machine == "" }).map { f => fault_report(f) },
+    })
+}
+
+/// Looks for faults now. It changes nothing.
+fn doctor_answer() -> str needs { std.sys.Fs, std.sys.Process } {
+    let homes = read_homes()
+    let w = saved_wanted() ?? Wanted { range: "", cluster: "" }
+    let faults: Vec<FaultReport> = []
+    for c in check_here(w) { faults.push(FaultReport { code: c.code.clone(), about: c.about.clone(), cause: c.cause.clone(), next: next_for(c.code, c.about) }) }
+    for f in known_faults(homes) { faults.push(f.clone()) }
+    let walls = dropping_rules("forward").map { x => "$x drops traffic that it does not know. When pods do not reach each other, that can be the reason. Vas never changes the rules of other programs" }
+    std.json.encode(HealthReport { healthy: faults.is_empty(), checked_pods: (holders() ?? []).len(), checked_machines: w.others.len(), more_faults: faults.len() - first_of(faults).len(), faults: first_of(faults), warnings: walls })
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct CollectArgs { with_names: bool = false }
+
+@derive(std.Json, std.JsonSchema)
+struct CollectedFault { code: str, about: str, @std.Json(omit_empty) cause: str = "" }
+
+/// The answer to `report`, and what its file holds. Without names, it has only numbers, texts of Vas
+/// itself and words that stand for names.
+@derive(std.Json, std.JsonSchema)
+struct Collected {
+    v: u64 = 1,
+    ok: bool = true,
+    note: str,
+    with_names: bool,
+    version: str,
+    running_seconds: u64,
+    machines: u64,
+    machines_silent: u64,
+    pods_here: u64,
+    addresses: u64,
+    paused: bool,
+    faults: Vec<CollectedFault>,
+    /// The kinds of changes that were taken back in the last day.
+    taken_back: Vec<str>,
+    events: Vec<CollectedFault>,
+}
+
+const COLLECT_NOTE: str = "Nothing was sent. The owner must see this exact text before anyone sends it"
+const COLLECTED: u64 = 200
+
+/// The words that stand for names and addresses. The same text always gets the same word.
+struct Stand { with_names: bool, given: Vec<str> = [] }
+
+fn Stand.of(mut s: Stand, text: str) -> str {
+    if text == "" { return "" }
+    if s.with_names { return shorten(text, 300) }
+    if !s.given.contains(text) { s.given.push(text.clone()) }
+    "name-${(s.given.find_index({ g => g == text }) ?? 0) + 1}"
+}
+
+/// Whether this looks like a code of Vas. From Nekyia, src/report.blood, commit 3031ece.
+fn is_code(text: str) -> bool {
+    if text.len() == 0 || text.len() > 40 { return false }
+    for b in std.bytes.of_str(text) { if !(b >= 'A' && b <= 'Z' || b == '_') { return false } }
+    true
+}
+
+fn collect_answer(with_names: bool, started: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let homes = read_homes()
+    let w = saved_wanted() ?? Wanted { range: "", cluster: "" }
+    let words = Stand { with_names }
+    let faults: Vec<CollectedFault> = []
+    let all = first_of(known_faults(homes))
+    for c in check_here(w) { all.push(FaultReport { code: c.code.clone(), about: c.about.clone(), cause: c.cause.clone(), next: [] }) }
+    for f in all { faults.push(CollectedFault { code: if is_code(f.code) { f.code.clone() } else { "UNKNOWN" }, about: words.of(f.about), cause: if with_names { f.cause.clone() } else { "" } }) }
+    let newest: Vec<str> = []
+    each_line("$DATA/events.log") { line =>
+        if newest.len() == 2 * COLLECTED { newest = newest.slice(COLLECTED, 2 * COLLECTED) }
+        newest.push(line.clone())
+    } ?? ()
+    let events: Vec<CollectedFault> = []
+    let from = if newest.len() > COLLECTED { newest.len() - COLLECTED } else { 0 }
+    for line in newest.slice(from, newest.len()) {
+        let e = std.json.decode<LogEvent>(line) ?? LogEvent { event: "", about: "" }
+        events.push(CollectedFault { code: if is_code(e.code) { e.code.clone() } else { "" }, about: words.of(e.about), cause: if with_names { shorten("${e.time} ${e.event} ${e.cause}", 1000) } else { "" } })
+    }
+    std.json.encode(Collected {
+        note: COLLECT_NOTE, with_names, version: VERSION, running_seconds: (std.sys.Clock.now() - started) / A_SECOND,
+        machines: w.others.len() + 1, machines_silent: homes.peers.filter({ p => p.silent >= SILENT_SECONDS }).len(),
+        pods_here: (holders() ?? []).len(), addresses: homes.addresses.len(), paused: read_shared().paused, faults,
+        taken_back: read_history().map { e => e.kind.split(" to ")[0].clone() }, events,
+    })
+}

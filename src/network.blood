@@ -82,7 +82,7 @@ fn bridge_commands(p: Present, w: Wanted) -> Vec<Vec<str>> {
     let commands = device_commands(p, BRIDGE, "bridge", "${bridge_address(w)}/${range.bits}")
     // The devices of pods lose their bridge when somebody removes it.
     for l in p.links {
-        if l.linkinfo.info_kind != "veth" || l.master == BRIDGE || !l.ifname.starts_with("vas") || !is_plain(l.ifname, 15) { continue }
+        if l.linkinfo.info_kind != "veth" || l.master == BRIDGE && l.flags.contains("UP") || !l.ifname.starts_with("vas") || !is_plain(l.ifname, 15) { continue }
         commands.push(["ip", "link", "set", l.ifname.clone(), "master", BRIDGE, "up"])
         commands.push(["ip", "link", "set", l.ifname.clone(), "type", "bridge_slave", "hairpin", "on"])
     }

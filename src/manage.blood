@@ -1,0 +1,289 @@
+namespace vas
+
+// The way of a change through preview, stop, limit and log is from Nekyia, src/manage.blood, commit 3031ece.
+
+/// Who asked, as the system reports it.
+@derive(std.Eq)
+pub struct Caller { uid: u32, user: str }
+
+/// The user with all rights, also through `sudo`. The system says who connected, so nobody can claim it.
+const ADMINISTRATOR: u32 = 0
+
+/// The user with this number. Without a name for it, the number is the name.
+fn Caller.of(uid: u32) -> Caller needs { std.sys.Fs } {
+    for line in (std.sys.Fs.read_text("/etc/passwd") ?? "").split("\n") {
+        let fields = line.split(":")
+        if fields.len() > 2 && fields[0] != "" && fields[2] == "$uid" { return Caller { uid, user: fields[0].clone() } }
+    }
+    Caller { uid, user: "$uid" }
+}
+
+/// Answers the tools of agents and the commands. Every change for them goes through here.
+pub shareable service Manage {
+    fn call(who: Caller, call: ToolCall) -> str;
+}
+
+pub layer Manage.Server(started: u64): Manage needs { Home, Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    let one_at_a_time: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    defer free_turn(move one_at_a_time)
+
+    fn call(who: Caller, call: ToolCall) -> str {
+        let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+            provide { ClusterHttp(access.clone()) } {
+                // Reading and the emergency stop never wait for a change that takes long.
+                if call.tool == PAUSE || !is_change(call) { answer_call(started, who, call) } else { Shared.with_mutex<u64, str>(one_at_a_time) { mut _n => answer_call(started, who, call) } }
+            }
+        }
+    }
+}
+
+const PAUSE: str = "pause"
+const RESUME: str = "resume"
+const LIMIT: str = "limit"
+const ACCEPT: str = "accept"
+const RANGE: str = "range"
+const MOVE: str = "move"
+const DOCTOR: str = "doctor"
+
+/// The commands that only the owner can give and that the running Vas carries out.
+fn is_owners(tool: str) -> bool { tool == RESUME || tool == LIMIT || tool == ACCEPT || tool == RANGE }
+
+fn is_change(call: ToolCall) -> bool { is_owners(call.tool) || call.tool == PAUSE || call.tool == MOVE || call.tool == DOCTOR && call.args.contains("true") }
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct NoArgs {}
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct DoctorArgs { repair: bool = false }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct MoveArgs { address: str, to: str }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct AcceptArgs { machine: str }
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct LimitArgs { changes_an_hour: u64 }
+
+fn read_args<T: std.Json>(call: ToolCall) -> T fails { std.json.Bad } { std.json.decode<T>(if call.args == "" { "{}" } else { call.args.clone() })? }
+
+fn answer_call(started: u64, who: Caller, call: ToolCall) -> str needs { Cluster, Home, Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match call.tool {
+        "status" => if (try read_args<NoArgs>(call)).is_ok() { status_answer(started) } else { wrong_call("status takes no arguments") },
+        "addresses" => if (try read_args<NoArgs>(call)).is_ok() { addresses_answer() } else { wrong_call("addresses takes no arguments") },
+        "explain" => match try read_args<ExplainArgs>(call) {
+            .Ok(args) => explain_answer(args),
+            .Err(_) => wrong_call("explain takes from and to"),
+        },
+        "report" => match try read_args<CollectArgs>(call) {
+            .Ok(args) => collect_answer(args.with_names, started),
+            .Err(_) => wrong_call("report takes with_names, which is true or false"),
+        },
+        "doctor" => match try read_args<DoctorArgs>(call) {
+            .Ok(args) => if args.repair { change(who, call.confirm, "doctor --repair", { => try plan_repair() }, { _mark => try do_repair() }) } else { doctor_answer() },
+            .Err(_) => wrong_call("doctor takes repair, which is true or false"),
+        },
+        "move" => match try read_args<MoveArgs>(call) {
+            .Ok(args) => change(who, call.confirm, "move ${shell_word(args.address)} ${shell_word(args.to)}", { => try plan_move(args) }, { _mark => try do_move(args) }),
+            .Err(_) => wrong_call("move takes address and to, the name of a machine"),
+        },
+        "pause" => if (try read_args<NoArgs>(call)).is_ok() { change(who, "", PAUSE, { => .Ok(plan_pause(true)) }, { _mark => try set_pause(true) }) } else { wrong_call("pause takes no arguments") },
+        "resume" => if (try read_args<NoArgs>(call)).is_ok() { change(who, "", RESUME, { => .Ok(plan_pause(false)) }, { _mark => try set_pause(false) }) } else { wrong_call("resume takes no arguments") },
+        "limit" => match try read_args<LimitArgs>(call) {
+            .Ok(args) if is_limit(args.changes_an_hour) => change(who, "", "$LIMIT ${args.changes_an_hour}", { => .Ok(plan_limit(args.changes_an_hour)) }, { _mark => try set_limit(args.changes_an_hour) }),
+            _ => wrong_call("the change limit must be a number from 1 to $MOST_CHANGES"),
+        },
+        "accept" => match try read_args<AcceptArgs>(call) {
+            .Ok(args) => change(who, call.confirm, "$ACCEPT ${shell_word(args.machine)}", { => try plan_accept(args.machine) }, { key => try accept_waiting(args.machine, key) }),
+            .Err(_) => wrong_call("accept takes machine"),
+        },
+        "range" => match try read_args<HomeRange>(call) {
+            .Ok(r) => change(who, call.confirm, "$RANGE ${shell_word(r.first)} ${shell_word(r.last)}", { => try plan_range(r) }, { mark => try set_range(r, mark) }),
+            .Err(_) => wrong_call("range takes first and last"),
+        },
+        _ => failure("UNKNOWN_COMMAND", "This tool does not exist", [read_step("status")]),
+    }
+}
+
+/// What a change will do, in the order it happens. This is what is shown, logged and compared. Without
+/// lines, it changes nothing.
+@derive(std.Json, std.JsonSchema, std.Eq)
+struct Effects { action: str, target: str, lines: Vec<str> }
+
+/// A change that is worked out and has not happened. `mark` is what it depends on, such as a key.
+struct Plan { effects: Effects, warnings: Vec<str> = [], mark: str = "" }
+
+/// The answer to every tool that changes something, when it is not refused.
+@derive(std.Json, std.JsonSchema)
+struct ChangeAnswer {
+    v: u64 = 1,
+    ok: bool,
+    @std.Json(omit_empty)
+    code: str = "",
+    @std.Json(omit_empty)
+    cause: str = "",
+    changed: bool = false,
+    @std.Json(omit_empty)
+    effects: Option<Effects> = .None,
+    @std.Json(omit_empty)
+    confirm: str = "",
+    @std.Json(omit_empty)
+    warnings: Vec<str> = [],
+    @std.Json(omit_empty)
+    next: Vec<Step> = [],
+}
+
+/// The only way to change something for people and agents. `command` is what was asked, without
+/// `--confirm`. `act` gets the mark of the plan.
+fn change(who: Caller, confirm: str, command: str, plan: || -> Result<Plan, Refused>, act: |str| -> Result<(), Refused>) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
+    let tool = command.split(" ")[0].clone()
+    // Only the system says who asks. Anyone else gets the exact command to pass on.
+    if is_owners(tool) && who.uid != ADMINISTRATOR { return needs_owner(command) }
+    let is_stop = tool == PAUSE || tool == RESUME
+    if !is_stop && read_shared().paused { return refused(Refused { code: "CHANGES_PAUSED", cause: "the emergency stop is on, so nothing can be changed. Traffic continues" }) }
+    let planned = match plan() { .Ok(p) => p, .Err(why) => return refused(why) }
+    let effects = planned.effects.clone()
+    let warnings = planned.warnings.clone()
+    if effects.lines.is_empty() { return std.json.encode(ChangeAnswer { ok: true, warnings }) }
+    if !is_stop && tool != LIMIT {
+        let expected = sha256_hex("${std.json.encode(effects)}${planned.mark}")[..16].clone()
+        let again: Vec<Step> = [Step { action: "${if is_owners(tool) { "sudo vas " } else { "" }}$command --confirm $expected", needs: if is_owners(tool) { "owner" } else { "operate" } }]
+        if confirm == "" { return std.json.encode(ChangeAnswer { ok: true, effects: .Some(effects), confirm: expected, warnings, next: again }) }
+        if confirm != expected { return std.json.encode(ChangeAnswer { ok: false, code: "PREVIEW_OUTDATED", cause: "the effects are not those of the preview that was confirmed, so nothing was changed", effects: .Some(effects), confirm: expected, warnings, next: again }) }
+    }
+    if !is_stop && !is_owners(tool) {
+        let (left, until) = changes_left() catch { std.sys.IoError { .. } => return refused(not_logged()) }
+        if left == 0 {
+            let time = std.time.format_rfc3339(until)
+            return std.json.encode(Failure { v: 1, ok: false, code: "CHANGE_LIMIT_REACHED", cause: "at most ${limit_of(read_shared())} changes can be made in an hour", until: time, next: [Step { action: "wait until $time", needs: "operate" }] })
+        }
+    }
+    let line = Logged { user: who.user.clone(), action: effects.action.clone(), target: effects.target.clone(), lines: effects.lines.clone() }
+    // A stop that fails on a full disk is worse than a line missing in the log.
+    if !log_change(line.clone()) && tool != PAUSE { return refused(not_logged()) }
+    let done = act(planned.mark)
+    line.lines = []
+    line.result = if done is .Err(why) { "failed: ${why.code}" } else { "done" }
+    if !log_change(line) { warnings.push("this could not be logged, because changes.log cannot be written") }
+    if done is .Err(why) { return refused(Refused { code: why.code.clone(), cause: why.cause.clone() }) }
+    std.json.encode(ChangeAnswer { ok: true, changed: true, effects: .Some(effects), warnings })
+}
+
+fn needs_owner(command: str) -> str { failure("APPROVAL_NEEDED", "only the owner can do this, as an administrator of the machine", [owner_step("sudo vas $command")]) }
+
+fn not_logged() -> Refused { Refused { code: "SYSTEM_FAILED", cause: "the log of changes cannot be read or written, so nothing was changed" } }
+
+const MOST_CHANGES: u64 = 100
+
+fn is_limit(n: u64) -> bool { n >= 1 && n <= MOST_CHANGES }
+fn limit_of(s: Decision) -> u64 { if is_limit(s.limit) { s.limit } else { 10 } }
+
+/// How many changes tools can still make in this hour, and when the next one is possible.
+fn changes_left() -> (u64, std.time.Timestamp) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    let hour = HOUR * SECOND
+    let recent: Vec<i64> = []
+    each_line("$DATA/changes.log") { line =>
+        // Each change has a line without a result before it happens. A line that was cut off has no change.
+        let read: Option<Logged> = try std.json.decode<Logged>(line)
+        if read is .Some(c) { if c.result == "" && c.action != PAUSE && !is_owners(c.action) {
+            let at = when(c.time)
+            // A later time than that means that the clock was wrong.
+            if at > now - hour && at <= now + hour { recent.push(at) }
+        } }
+    }?
+    recent.sort()
+    let limit = limit_of(read_shared())
+    if recent.len() < limit { return (limit - recent.len(), std.time.Timestamp { ns: now }) }
+    (0, std.time.Timestamp { ns: recent[recent.len() - limit] + hour })
+}
+
+fn plan_pause(on: bool) -> Plan needs { std.sys.Fs } {
+    let lines: Vec<str> = if read_shared().paused == on { [] } else if on { ["No change by people or agents, no new home address and no new machine, until the owner lifts this with sudo vas resume", "Traffic continues, new pods are connected, and a home address still moves when a machine fails"] } else { ["The emergency stop ends on every machine that this one can reach"] }
+    Plan { effects: Effects { action: if on { PAUSE } else { RESUME }, target: "all machines", lines } }
+}
+
+/// Makes a new decision for all machines. The others hear it through the tunnel within some seconds.
+fn decide(first: str, last: str, paused: bool, limit: u64) needs { std.sys.Fs } fails { Refused } {
+    let new = Decision { epoch: read_shared().epoch + 1, first: first.clone(), last: last.clone(), paused, limit }
+    if save_decision(new)? != new { fail Refused { code: "PREVIEW_OUTDATED", cause: "another decision was made at the same moment" } }
+}
+
+fn set_pause(on: bool) needs { std.sys.Fs } fails { Refused } {
+    let s = read_shared()
+    decide(s.first, s.last, on, s.limit)?
+}
+
+fn plan_limit(n: u64) -> Plan needs { std.sys.Fs } {
+    let now = limit_of(read_shared())
+    Plan { effects: Effects { action: LIMIT, target: "all machines", lines: if now == n { [] } else { ["Tools can make $n changes in an hour on each machine. Before, it was $now"] } } }
+}
+
+fn set_limit(n: u64) needs { std.sys.Fs } fails { Refused } {
+    let s = read_shared()
+    decide(s.first, s.last, s.paused, n)?
+}
+
+fn plan_accept(name: str) -> Plan needs { std.sys.Fs } fails { Refused } {
+    if !is_machine_name(name) { refuse("this is not the name of a machine")? }
+    let key = waiting_key(name)?
+    let had = read_accepted()?.machines.any { m => m.name == name }
+    let lines: Vec<str> = ["$name becomes a part of the tunnel of this machine, with the key $key", "Compare that key with what `sudo wg show $TUNNEL public-key` says on $name"]
+    if had { lines.push("The key that $name had before does not work any more") }
+    Plan { effects: Effects { action: ACCEPT, target: name.clone(), lines }, warnings: ["Each machine decides for itself, so run this on every other machine too"], mark: key }
+}
+
+fn plan_range(r: HomeRange) -> Plan needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    let new = look_at_range(r)?
+    Plan { effects: Effects { action: RANGE, target: "${r.first} to ${r.last}", lines: new.effects }, mark: new.confirm }
+}
+
+fn plan_move(args: MoveArgs) -> Plan needs { Cluster, std.sys.Fs } fails { Refused } {
+    let homes = read_homes()
+    let .Some(a) = homes.addresses.find({ a => a.address == args.address }) else { fail Refused { code: "NOT_FOUND", cause: "no service has the home address ${quoted(args.address)}. See addresses" } }
+    let me = read_accepted()?.me
+    let peer = homes.peers.find { p => p.name == args.to }
+    if args.to != me && peer.is_none() { fail Refused { code: "NOT_FOUND", cause: "${quoted(args.to)} is no machine in the tunnel" } }
+    if peer is .Some(p) && (p.silent >= SILENT_SECONDS || !p.spoke) { fail Refused { code: "MACHINE_UNREACHABLE", cause: "${args.to} does not answer now, so it cannot take an address" } }
+    if service_of(a.service)?.spec.externalTrafficPolicy == "Local" && !ready_pods(service_of(a.service)?)?.any({ r => r.machine == args.to }) { refuse("${a.service} has the policy Local, and ${args.to} has no pod of it that is ready")? }
+    let lines: Vec<str> = if a.holder == args.to { [] } else { ["${a.address} of ${a.service} moves from ${if a.holder == "" { "no machine" } else { a.holder }} to ${args.to}", "Open connections to it end, and nobody answers for some seconds"] }
+    Plan { effects: Effects { action: MOVE, target: a.address.clone(), lines } }
+}
+
+/// Writes the wish into the lease, and waits until the other machine holds it.
+fn do_move(args: MoveArgs) needs { Cluster, std.sys.Clock } fails { Refused } {
+    let path = "$LEASES/${lease_of(args.address)}"
+    let end = std.sys.Clock.now() + 40 * A_SECOND
+    let is_asked = false
+    while std.sys.Clock.now() < end {
+        let .Some(text) = read_object(path)? else { fail Refused { code: "NOT_READY", cause: "no machine ever held this address" } }
+        let l = std.json.decode<Lease>(text) catch { std.json.Bad { .. } => fail unreachable("the lease cannot be read") }
+        if is_asked && l.spec.holderIdentity == args.to { return }
+        // The holder writes the lease every few seconds, so this can need more than one attempt.
+        if !is_asked { is_asked = write_object("PUT", path, lease_with(l.metadata.name, l.metadata.resourceVersion, l.spec.holderIdentity, l.spec.leaseDurationSeconds, args.to))? }
+        std.sys.Clock.sleep(std.time.millis(if is_asked { 500 } else { 50 }))
+    }
+    fail Refused { code: "NOT_READY", cause: "${args.to} did not take the address within 40 seconds. See addresses for who holds it" }
+}
+
+fn plan_repair() -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let .Some(w) = saved_wanted() else { fail not_ready("this machine does not know its network yet") }
+    let lines: Vec<str> = []
+    for c in check_here(w) {
+        if c.code == "NETWORK_CHANGED" { lines.push("Repair: ${c.cause}") }
+        if c.code == "POD_NOT_CONNECTED" && !c.cause.contains("gone") { lines.push("Connect the pod ${c.about} again: ${c.cause}") }
+    }
+    if recent_repairs().any({ r => repairs_of(r.kind) >= MOST_REPAIRS }) { lines.push("Vas may repair the same part again, which it stopped after $MOST_REPAIRS times in an hour") }
+    if !lines.is_empty() { lines.push("If the machine loses a connection by this, it is taken back") }
+    Plan { effects: Effects { action: "doctor --repair", target: read_accepted()?.me, lines } }
+}
+
+fn do_repair() needs { Home, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    remove_file(REPAIRS)?
+    // A change that cut this machine off stays forbidden.
+    write_private(HISTORY, std.json.encode(read_history().filter { e => e.cut }))?
+    let .Some(w) = saved_wanted() else { return }
+    let _ = apply(w, true)?
+}
