@@ -38,5 +38,6 @@ make second 0.2.0
 make ends 0.3.0 serve.blood 's|^fn serve() .*{$|&\n    std.sys.write_text("/var/lib/vas/accepted.json", "") ?? ()\n    if VERSION != "" { return }|'
 # Runs, and never answers.
 make silent 0.3.0 serve.blood 's|^fn serve_tools() .*{$|&\n    std.sys.Clock.sleep(std.time.millis(3600000))|'
-# Answers, but looks for the decisions of the owner in another place.
-make forgets 0.3.0 homes.blood 's|"/var/lib/vas/shared.json"|"/var/lib/vas/new.json"|'
+# Answers, but looks for its name and the accepted machines in another place. Only this machine knows
+# them. A version that loses the range hears it again from the other machine, and is healthy then.
+make forgets 0.3.0 serve.blood 's|^const ACCEPTED: str = "/var/lib/vas/accepted.json"|const ACCEPTED: str = "/var/lib/vas/new.json"|'

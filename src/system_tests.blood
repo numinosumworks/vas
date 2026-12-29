@@ -70,6 +70,13 @@ test "a new version must be as well as the one before" {
     assert missing_in(report_of("0.2.0", 13, 4, [Fault { code: "NETWORK_CHANGED", machine: "", cause: "x" }]), "0.2.0", before).contains("new fault")
     // Without a version before, an answer is enough.
     assert missing_in(report_of("0.2.0", 0, 0, []), "0.2.0", .None) == ""
+    // A version that lost the range or its own name does not know what the owner decided.
+    let .Some(ranged) = report_of("0.1.0", 900, 4, []) else { return }
+    ranged.range_first = "192.168.77.240"
+    assert missing_in(report_of("0.2.0", 13, 4, []), "0.2.0", .Some(ranged)).contains("decisions of the owner")
+    let .Some(nameless) = report_of("0.2.0", 13, 4, []) else { return }
+    nameless.machine = ""
+    assert missing_in(.Some(nameless), "0.2.0", before).contains("decisions of the owner")
 }
 
 fn long_change(broken: Vec<str>, works: bool) -> str needs { std.sys.Fs } {
