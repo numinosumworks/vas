@@ -12,12 +12,12 @@
 
 ## Tasks
 
-- [ ] The machines, on GitHub
-- [ ] The program: key, bridge, tunnel, the standard interface for pods (CNI), a change that cuts off the machine
-- [ ] `proof/run.py`: pods on two machines reach each other, only encrypted packets are on the home network
-- [ ] The change, stopped by force, and the time until the machine answers again
-- [ ] `NetworkPolicy` with the part of k3s
-- [ ] `docs/proof.md`
+- [x] The machines, on GitHub
+- [x] The program: key, bridge, tunnel, the standard interface for pods (CNI), a change that cuts off the machine
+- [x] `proof/run.py`: pods on two machines reach each other, only encrypted packets are on the home network
+- [x] The change, stopped by force, and the time until the machine answers again
+- [x] `NetworkPolicy` with the part of k3s
+- [x] `docs/proof.md`
 
 ## End check
 

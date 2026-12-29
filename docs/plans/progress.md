@@ -10,8 +10,8 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | Step | What | State |
 |---|---|---|
 | 0 | Set up. `check` passed on x86-64 and arm64 in [run 52541040653](https://github.com/numinosumworks/vas/actions/runs/52541040653) | done |
-| 1 | Throwaway test, results in `docs/proof.md` | busy |
-| 2 | Changes that take themselves back | open |
+| 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
+| 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md) | busy |
 | 3 | Pods on one machine | open |
 | 4 | Several machines | open |
 | 5 | Home addresses | open |
@@ -55,4 +55,4 @@ Nothing.
 
 ## Next
 
-Look at the result of the workflow `proof` on GitHub, then write `docs/proof.md`. The plan is [step 1](step-1-throwaway-test.md).
+Build step 2 from its plan. Let a second agent review step 1 as soon as the Mac has room for one.
