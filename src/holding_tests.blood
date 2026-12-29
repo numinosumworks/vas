@@ -1,0 +1,134 @@
+namespace vas
+
+const NOBODY: u8 = 9u8
+
+/// One address and up to three machines. Time goes in steps, and each number is how many steps
+/// something still lasts. Any message can be lost or late, because no action ever has to happen.
+@derive(std.Eq, std.Hash, Copy)
+struct Homes {
+    /// Whose name is in the lease.
+    lease: u8 = NOBODY,
+    /// How long each machine still answers for the address.
+    holds: [u8; 3] = [0, 0, 0],
+    /// How long each machine must still wait before it can take the lease.
+    waits: [u8; 3] = [0, 0, 0],
+    /// What each machine promised.
+    to: [u8; 3] = [NOBODY, NOBODY, NOBODY],
+    left: [u8; 3] = [0, 0, 0],
+    /// `got[i * 3 + v]`: how long machine i can still use the promise of v.
+    got: [u8; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0],
+}
+
+@derive(Copy)
+enum Event { Time, Renew { i: u64 }, RenewUnheard { i: u64 }, Promise { v: u64, i: u64 }, Keep { i: u64 }, Take { i: u64 }, TakeUnheard { i: u64 }, Crash { i: u64 } }
+
+/// Mistakes that the model must notice.
+@derive(Copy, std.Eq)
+enum Mistake { None, TakeWithoutPromises, KeepWithHalf, KeepAfterLettingGo, ForgetPromises, ShortPromises, ShortWait }
+
+@derive(Copy)
+struct Rules { machines: u64, mistake: Mistake = .None, hold: u8 = 2u8, wait: u8 = 3u8 }
+
+fn Rules.got(r: Rules, s: Homes, i: u64) -> u64 {
+    let n: u64 = 0
+    for v in 0..r.machines { if s.got[i * 3 + v] > 0 { n += 1 } }
+    n
+}
+
+/// The lease has a new version, so everybody else waits again.
+fn Rules.written(r: Rules, s: Homes, i: u64) -> Homes {
+    let n = s
+    n.lease = i.to_u8()
+    for j in 0..r.machines { n.waits[j] = if r.mistake == .ShortWait { 1u8 } else { r.wait } }
+    n
+}
+
+impl verify.Model<Homes, Event> for Rules {
+    fn init(_m: Rules, mut out: Vec<Homes>) { out.push(Homes {}) }
+
+    fn actions(m: Rules, _s: Homes, mut out: Vec<Event>) {
+        out.push(.Time)
+        for i in 0..m.machines {
+            for e in [Event.Renew { i }, .RenewUnheard { i }, .Keep { i }, .Take { i }, .TakeUnheard { i }, .Crash { i }] { out.push(e) }
+            for v in 0..m.machines { out.push(.Promise { v, i }) }
+        }
+    }
+
+    fn step(m: Rules, s: Homes, a: Event) -> Option<Homes> {
+        let n = s
+        match a {
+            .Time => {
+                for i in 0..3 {
+                    if n.holds[i] > 0 { n.holds[i] -= 1 }
+                    if n.waits[i] > 0 { n.waits[i] -= 1 }
+                    if n.left[i] > 0 { n.left[i] -= 1 }
+                    if n.left[i] == 0 { n.to[i] = NOBODY }
+                }
+                for i in 0..9 { if n.got[i] > 0 { n.got[i] -= 1 } }
+            }
+            .Renew { i } => {
+                if s.lease != i.to_u8() { return .None }
+                n = m.written(s, i)
+                n.holds[i] = m.hold
+            }
+            .RenewUnheard { i } => {
+                if s.lease != i.to_u8() { return .None }
+                n = m.written(s, i)
+            }
+            .Promise { v, i } => {
+                if !may_promise(s.to[v].to_u64(), s.left[v].to_u64(), i) { return .None }
+                n.to[v] = i.to_u8()
+                n.left[v] = if m.mistake == .ShortPromises { 1u8 } else { m.wait }
+                n.got[i * 3 + v] = m.hold
+            }
+            .Keep { i } => {
+                let enough = if m.mistake == .KeepWithHalf { enough_to_take(m.got(s, i), m.machines) } else { enough_to_keep(m.got(s, i), m.machines) }
+                if !enough || s.holds[i] == 0 && m.mistake != .KeepAfterLettingGo { return .None }
+                // As long as the shortest promise that is needed, so all others are left out.
+                n.holds[i] = 0
+                for t in [2u8, 1u8] {
+                    let long: u64 = 0
+                    for v in 0..m.machines { if s.got[i * 3 + v] >= t { long += 1 } }
+                    let fits = if m.mistake == .KeepWithHalf { enough_to_take(long, m.machines) } else { enough_to_keep(long, m.machines) }
+                    if fits && n.holds[i] == 0 { n.holds[i] = t }
+                }
+                if n.holds[i] < s.holds[i] { n.holds[i] = s.holds[i] }
+            }
+            .Take { i } | .TakeUnheard { i } => {
+                if s.waits[i] > 0 || s.lease == i.to_u8() { return .None }
+                if m.mistake != .TakeWithoutPromises && !enough_to_take(m.got(s, i), m.machines) { return .None }
+                n = m.written(s, i)
+                if a is .Take { .. } { n.holds[i] = m.hold }
+            }
+            .Crash { i } => {
+                n.holds[i] = 0
+                n.waits[i] = m.wait
+                for v in 0..3 { n.got[i * 3 + v] = 0 }
+                // It does not know what it promised, so it promises nothing for as long as a promise lasts.
+                n.to[i] = NOBODY
+                n.left[i] = if m.mistake == .ForgetPromises { 0u8 } else { m.wait }
+            }
+        }
+        .Some(n)
+    }
+
+    fn check(m: Rules, s: Homes, mut broken: Vec<verify.FailureId>) {
+        let holders: u64 = 0
+        for i in 0..m.machines { if s.holds[i] > 0 { holders += 1 } }
+        if holders > 1 { broken.push(verify.FailureId.invariant("two machines hold the address", .Custom("two holders"))) }
+    }
+}
+
+fn walk(r: Rules) -> verify.Proof<Event> { verify.spec<Rules, Homes, Event>(r).try_explore(verify.ExploreOptions { name: "home address" }).verdict }
+
+test "two machines never hold one address, in every order of events, with two machines" { walk(Rules { machines: 2 }).assert_proved() }
+
+test "two machines never hold one address, in every order of events, with three machines" { walk(Rules { machines: 3 }).assert_proved() }
+
+test "the model notices each mistake" {
+    for mistake in [Mistake.TakeWithoutPromises, .KeepWithHalf, .KeepAfterLettingGo, .ShortPromises, .ShortWait] {
+        walk(Rules { machines: 2, mistake }).assert_violated()
+    }
+    // With two machines, the one that forgets is the one that takes over, and it waits after a restart anyway.
+    walk(Rules { machines: 3, mistake: .ForgetPromises }).assert_violated()
+}
