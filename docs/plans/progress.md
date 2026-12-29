@@ -25,7 +25,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 
 | | Point | Command that proves it | Last result |
 |---|---|---|---|
-| [ ] | The official tests of Kubernetes for the network, except the rules between pods | `tests/official.py` | Not tested |
+| [x] | The official tests of Kubernetes for the network, except the rules between pods | `tests/official.py` | Passed in [run 52570993732](https://github.com/numinosumworks/vas/actions/runs/52570993732), x86-64 in virtual machines and arm64 in network namespaces. 47 passed, 0 failed. These are the network tests of Kubernetes 1.37.4 that every cluster must pass (`[Conformance]`), not the optional ones |
 | [x] | 1,000 pods are started and removed, no address is used twice and none is left over | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces |
 | [x] | Starting a pod works while the service of Vas is stopped | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
 | [ ] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | `tests/power.py` | Not tested |

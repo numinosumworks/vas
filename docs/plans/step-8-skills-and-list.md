@@ -16,7 +16,7 @@
 - [x] README: install, switch, and what does not work yet
 - [x] `evals/fresh-agent.md`, for the owner to run
 - [ ] The rehearsal of the fresh-agent test on GitHub
-- [ ] `tests/official.py`: the official network tests of Kubernetes
+- [x] `tests/official.py`: the official network tests of Kubernetes
 - [ ] `tests/speed.py`: speed, size and memory
 - [ ] The full list in [the progress file](progress.md)
 
