@@ -85,7 +85,8 @@ def same(m, before, when):
     try:
         until(f"{m.name} is as before {when}", is_same, 240, 5)
     except Failed as e:
-        raise Failed(f"{e}\n" + "\n".join(last[:60])) from None
+        packages = m.run("tail -n 25 /var/log/apt/history.log; journalctl --no-pager -n 15 -u 'apt-daily*'", check=False)
+        raise Failed(f"{e}\n" + "\n".join(last[:60]) + f"\n{packages}") from None
 
 
 def vas(m, command):
@@ -111,6 +112,8 @@ def test(lab):
     lab.put_k3s()
     # Rules of the owner, and of Docker, which also refuses by default what goes through the machine.
     lab.each(lambda m: m.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends docker.io iptables && systemctl enable --now docker", timeout=600))
+    # Debian changes its packages by itself once a day, at a time by chance. Not between the two pictures.
+    lab.each(lambda m: m.run("systemctl disable --now apt-daily.timer apt-daily-upgrade.timer; systemctl stop apt-daily.service apt-daily-upgrade.service", check=False, timeout=300))
     for m in lab.machines:
         m.write("/etc/owner.nft", "table inet owner { chain in { type filter hook input priority 5; policy accept; tcp dport 9999 drop; }; }\n")
         m.write("/etc/systemd/system/owner-rules.service", "[Unit]\nAfter=docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=nft -f /etc/owner.nft\nExecStart=iptables -A INPUT -p tcp --dport 9998 -m comment --comment owner -j DROP\n[Install]\nWantedBy=multi-user.target\n")
