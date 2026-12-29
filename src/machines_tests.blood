@@ -12,7 +12,7 @@ fn list_of(items: Vec<str>) -> str { "{\"kind\":\"List\",\"items\":[${std.text.j
 
 fn three() -> Vec<str> { [node("m1", "192.168.77.11", "10.42.0.0/24"), node("m2", "192.168.77.12", "10.42.1.0/24"), node("m3", "192.168.77.13", "10.42.2.0/24")] }
 fn owner_took(names: Vec<(str, str)>) -> Accepted {
-    let a = Accepted { v: 1, cluster: "10.42.0.0/16" }
+    let a = Accepted { v: 1, me: "m1", cluster: "10.42.0.0/16" }
     for n in names { a.machines.push(Machine { name: n.0.clone(), key: n.1.clone() }) }
     a
 }

@@ -1,0 +1,116 @@
+namespace vas
+
+/// What the owner decided about the machines.
+const ACCEPTED: str = "/var/lib/vas/accepted.json"
+/// A network that was taken back. Vas does not try the same one again by itself.
+const TAKEN: str = "/var/lib/vas/refused.json"
+/// What the last round found, for `status`.
+const STATE: str = "/run/vas/state.json"
+const NODES: str = "/api/v1/nodes"
+const KEYS: str = "/api/v1/namespaces/vas-system/configmaps"
+/// How long one machine may take for a change of its network.
+const CHANGE_SECONDS: u64 = 300
+/// shortcut: each round reads both lists and the whole network, use `watch` for more than about 50 machines.
+const ROUND_MS: i64 = 5000
+
+@derive(std.Json)
+struct State { v: u64 = 1, changed: Vec<str> = [], faults: Vec<Fault> = [] }
+
+fn saved_wanted() -> Option<Wanted> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(WANTED) ?? ""
+    try { .Some(std.json.decode<Wanted>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+fn read_accepted() -> Accepted needs { std.sys.Fs } fails { Refused } {
+    let text = std.sys.Fs.read_text(ACCEPTED) catch { _ => fail not_ready("the owner did not turn Vas on yet") }
+    std.json.decode<Accepted>(text) catch { std.json.Bad { .. } => fail not_ready("$ACCEPTED is not in the form that Vas writes") }
+}
+
+@derive(std.Json)
+struct KeyObject { apiVersion: str = "v1", kind: str = "ConfigMap", metadata: WriteMeta, data: KeyData }
+
+/// Shares the public key of this machine, when the cluster does not have it yet.
+fn share_key(me: str, keys: str) needs { Cluster, std.sys.Process } fails { Refused } {
+    let own = run("wg", ["show", TUNNEL, "public-key"])?.trim().clone()
+    if !is_key(own) { fail not_ready("the tunnel has no key yet") }
+    let list = std.json.decode<KeyList>(keys) catch { std.json.Bad { .. } => fail not_ready("the list of keys cannot be read") }
+    let shared = list.items.find { k => k.metadata.name == me }
+    if shared is .Some(k) && k.data.key == own { return }
+    let body = std.json.encode(KeyObject { metadata: WriteMeta { name: me.clone(), space: SPACE }, data: KeyData { key: own } })
+    let _ = if shared.is_some() { write_object("PUT", "$KEYS/$me", body)? } else { write_object("POST", KEYS, body)? }
+}
+
+/// Makes the network that the cluster asks for. Only one machine at a time does this.
+fn change_to(w: Wanted, me: str) -> Vec<str> needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    let text = std.json.encode(w)
+    if (std.sys.Fs.read_text(TAKEN) ?? "") == text { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "this change broke a connection and was undone. Vas does not try it again by itself" } }
+    if !take_lease("/run/vas", "vas-change", me, CHANGE_SECONDS)? { fail not_ready("another machine changes its network now") }
+    let done = try apply(w)
+    // The lease ends by itself when the cluster does not answer now.
+    give_lease("vas-change", me) ?? ()
+    let changed = match done {
+        .Ok(kinds) => kinds,
+        .Err(Refused { code, cause }) => {
+            if code == "CHANGE_TAKEN_BACK" { write_private(TAKEN, text)? }
+            fail Refused { code, cause }
+        }
+    }
+    write_private(WANTED, text)?
+    changed
+}
+
+/// Looks once at the cluster and at this machine, and repairs or changes what is needed.
+fn one_round() -> State needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } {
+    let state = State {}
+    let accepted = read_accepted() catch { Refused { code, cause } => {
+        state.faults.push(Fault { code, machine: "", cause })
+        return state
+    } }
+    let me = accepted.me.clone()
+    // First what this machine already had. That needs no cluster, and no permission from another machine.
+    let saved = saved_wanted()
+    if saved is .Some(w) {
+        try { state.changed = apply(w)? } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: me.clone(), cause }) }
+    }
+    try {
+        let nodes = read_object(NODES)? ?? ""
+        let keys = read_object(KEYS)? ?? ""
+        let before: Vec<Other> = if saved is .Some(w) { w.others.clone() } else { [] }
+        let found = machines_from(ClusterSays { me: me.clone(), nodes, keys: keys.clone() }, accepted, before)?
+        for f in found.faults { state.faults.push(f.clone()) }
+        if saved != .Some(found.wanted.clone()) {
+            for kind in change_to(found.wanted, me)? { state.changed.push(kind.clone()) }
+        }
+        share_key(me, keys)?
+    } catch { Refused { code, cause } => state.faults.push(Fault { code, machine: me.clone(), cause }) }
+    state
+}
+
+/// The key of a machine that waits for the owner, from the last round of the service.
+fn waiting_key(name: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let state = std.json.decode<State>(std.sys.Fs.read_text(STATE) ?? "") catch { std.json.Bad { .. } => fail not_ready("the service of Vas does not run") }
+    let .Some(f) = state.faults.find({ f => f.code == "MACHINE_NOT_ACCEPTED" && f.machine == name }) else { fail Refused { code: "BAD_INPUT", cause: "no machine with this name waits" } }
+    f.key.clone()
+}
+
+/// Accepts the key that the owner saw. When the machine shows another key by now, nothing happens.
+fn accept_waiting(name: str, confirm: str) needs { std.sys.Fs } fails { Refused } {
+    if waiting_key(name)? != confirm { fail Refused { code: "BAD_INPUT", cause: "this is not the key that waits now" } }
+    write_private(ACCEPTED, std.json.encode(accept(read_accepted()?, name, confirm)?))?
+}
+
+/// The service. It can be stopped at any moment: every change takes itself back.
+fn serve() needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.tasks.Tasks, Home } fails { Refused } {
+    std.sys.Fs.make_dir_all("/run/vas") catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "/run/vas cannot be made" } }
+    while true {
+        let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+            provide { ClusterHttp(access.clone()) } {
+                while (read_access() ?? access) == access {
+                    write_private(STATE, std.json.encode(one_round())) ?? ()
+                    std.sys.Clock.sleep(std.time.millis(ROUND_MS))
+                }
+            }
+        }
+    }
+}

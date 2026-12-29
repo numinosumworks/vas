@@ -10,6 +10,10 @@ pub fn version_json() -> str {
 @derive(std.Json)
 struct Applied { v: u64, ok: bool, changed: Vec<str> }
 
+/// What a change would do. `confirm` is needed to do it.
+@derive(std.Json)
+struct Preview { v: u64, ok: bool, effects: Vec<str>, confirm: str }
+
 @derive(std.Json)
 struct Failure { v: u64, ok: bool, code: str, cause: str }
 
@@ -24,7 +28,7 @@ fn answer_kubernetes(command: str) -> (str, u8) needs { std.sys.Env, std.sys.Std
 }
 
 /// Runs the command given on the command line. Exit status 2 means wrong use.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, Home } fails { std.sys.IoError } {
     if std.sys.Env.var("CNI_COMMAND") is .Some(command) {
         let (answer, status) = answer_kubernetes(command)?
         std.sys.Stdio.write_out(answer)?
@@ -46,6 +50,33 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         }
         std.sys.Stdio.write_out("$answer\n")?
         return status
+    }
+    if args.len() == 3 && args[0] == "connect" && args[1] == "--config" {
+        let (answer, status) = try {
+            save_access(read_config(args[2])?)?
+            (std.json.encode(Applied { v: 1, ok: true, changed: ["access to the cluster"] }), 0u8)
+        } catch { Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8) }
+        std.sys.Stdio.write_out("$answer\n")?
+        return status
+    }
+    if (args.len() == 2 || args.len() == 4 && args[2] == "--confirm") && args[0] == "accept" {
+        let (answer, status) = try {
+            if args.len() == 2 {
+                (std.json.encode(Preview { v: 1, ok: true, effects: ["${args[1]} becomes a part of the tunnel"], confirm: waiting_key(args[1])? }), 0u8)
+            } else {
+                accept_waiting(args[1], args[3])?
+                (std.json.encode(Applied { v: 1, ok: true, changed: ["accepted ${args[1]}"] }), 0u8)
+            }
+        } catch { Refused { code, cause } => (std.json.encode(Failure { v: 1, ok: false, code, cause }), 1u8) }
+        std.sys.Stdio.write_out("$answer\n")?
+        return status
+    }
+    if args.len() == 1 && args[0] == "serve" {
+        try { provide { std.tasks.PoolTasks } { serve()? } } catch { Refused { code, cause } => {
+            std.sys.Stdio.write_out("${std.json.encode(Failure { v: 1, ok: false, code, cause })}\n")?
+            return 1
+        } }
+        return 0
     }
     2
 }

@@ -9,6 +9,8 @@ struct Machine { name: str, key: str }
 @derive(std.Json, std.Eq)
 struct Accepted {
     v: u64,
+    /// The name of this machine in the cluster.
+    me: str,
     /// The addresses of all pods.
     cluster: str,
     machines: Vec<Machine> = [],
@@ -16,7 +18,14 @@ struct Accepted {
 
 /// Something that is wrong with one machine. The others keep working.
 @derive(std.Json, std.Eq)
-struct Fault { code: str, machine: str, cause: str }
+struct Fault {
+    code: str,
+    machine: str,
+    cause: str,
+    /// The public key that waits for the owner.
+    @std.Json(omit_empty)
+    key: str = "",
+}
 
 /// What the cluster answered: its machines, and the ConfigMaps with their public keys.
 struct ClusterSays { me: str, nodes: str, keys: str }
@@ -78,9 +87,9 @@ fn machines_from(says: ClusterSays, accepted: Accepted, before: Vec<Other>) -> M
         if shown != "" && !is_key(shown) {
             faults.push(Fault { code: "BAD_INPUT", machine: name.clone(), cause: "its key is not a key of WireGuard" })
         } else if known is .Some(k) && shown != "" && shown != k.key {
-            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "it has a new key, and Vas keeps using the old one" })
+            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "it has a new key, and Vas keeps using the old one", key: shown.clone() })
         } else if known.is_none() && shown != "" {
-            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "the owner did not accept it yet" })
+            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "the owner did not accept it yet", key: shown.clone() })
         } else if known.is_none() {
             faults.push(Fault { code: "MACHINE_NOT_READY", machine: name.clone(), cause: "Vas on that machine did not share a key yet" })
         }
@@ -114,7 +123,7 @@ fn home_address_of(n: Node) -> str {
 fn accept(a: Accepted, name: str, key: str) -> Accepted fails { Refused } {
     if !is_machine_name(name) || !is_key(key) { fail Refused { code: "BAD_INPUT", cause: "this is not the name and key of a machine" } }
     if a.machines.any({ m => m.key == key && m.name != name }) { fail Refused { code: "BAD_INPUT", cause: "another machine has this key" } }
-    let after = Accepted { v: a.v, cluster: a.cluster.clone(), machines: a.machines.filter { m => m.name != name } }
+    let after = Accepted { v: a.v, me: a.me.clone(), cluster: a.cluster.clone(), machines: a.machines.filter { m => m.name != name } }
     after.machines.push(Machine { name: name.clone(), key: key.clone() })
     after.machines.sort_by { x, y => x.name.cmp(y.name) }
     after

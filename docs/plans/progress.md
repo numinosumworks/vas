@@ -13,7 +13,7 @@ Read [the assignment](first-version.md) first, then continue from "Next".
 | 1 | Throwaway test, results in [docs/proof.md](../proof.md). Passed on x86-64 and arm64. The review by a second agent is still open | busy |
 | 2 | Changes that take themselves back, [plan](step-2-taking-changes-back.md). The [first run](https://github.com/numinosumworks/vas/actions/runs/52547130103) of `tests/takeback.py` failed: two mistakes in Vas and two in the test, all repaired. A new run has to show it | busy |
 | 3 | Pods on one machine, [plan](step-3-pods-on-one-machine.md). [Run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384) of `tests/pods.py` passed on x86-64 (virtual machine) and arm64 (network namespaces): 1,000 pods, no address used twice or left over, without the service. The review is still open | busy |
-| 4 | Several machines, [plan](step-4-several-machines.md) | open |
+| 4 | Several machines, [plan](step-4-several-machines.md). The code and quick tests are there, `tests/machines.py` has not passed yet | busy |
 | 5 | Home addresses | open |
 | 6 | Agent interface | open |
 | 7 | Install, switch, upgrade, rollback, uninstall | open |
@@ -48,6 +48,8 @@ The list from [the design](../design.md). A box is ticked only after the command
 |---|---|
 | The branch starts from `docs/first-version-assignment`, pull request 5, which was not merged when the work began | The owner's message of this night names the assignment and says it holds the decisions. Merging it stays with the owner |
 | Slow workflows start on `push` with a path filter, not on `pull_request` | A path filter on a pull request compares the whole branch, so every push would start every slow test |
+| Public keys are in ConfigMaps in the namespace `vas-system`, not on the machines of the cluster | Otherwise the account of Vas needs the right to change every machine |
+| Vas adds the approved package `yaml` | `connect --config` reads the form that `kubectl` uses |
 | The tunnel uses UDP 51830 | The owner decided this on 29 December 2026. The throwaway program in `proof/` keeps 51820, because its result was made with it |
 
 ## From the owner during the night
@@ -57,7 +59,7 @@ On 29 December 2026 the owner approved the agreement between the works, `blood/c
 | Point | State |
 |---|---|
 | UDP 51830 for the tunnel | done, with a test |
-| `connect --config FILE` with a token | open, part of step 4 |
+| `connect --config FILE` with a token | built with quick tests, not yet proven on a real machine |
 | Compare everything else in this repository with the agreement | blocked, see below |
 
 ## Blocked

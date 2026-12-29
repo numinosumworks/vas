@@ -1,0 +1,61 @@
+namespace vas
+
+/// A cluster that keeps its objects in files under /cluster, and gives each write a new version.
+layer FakeCluster(): Cluster needs { std.sys.Fs } {
+    fn ask(method: str, path: str, body: str) -> Reply fails { Refused } {
+        let is_new = method == "POST"
+        let name = if is_new { (std.json.decode<Lease>(body) catch { std.json.Bad { .. } => fail not_ready("bad") }).metadata.name.clone() } else { "" }
+        let file = "/cluster/${(if is_new { "$path/$name" } else { path.clone() }).replace("/", "_")}"
+        std.sys.write_text("/asked", "${std.sys.Fs.read_text("/asked") ?? ""}$method $path\n") ?? ()
+        let now = std.sys.Fs.read_text(file) ?? ""
+        if method == "GET" { return if now == "" { Reply { status: 404, body: "" } } else { Reply { status: 200, body: now } } }
+        if is_new && now != "" { return Reply { status: 409, body: "" } }
+        let sent = std.json.decode<Lease>(body) catch { std.json.Bad { .. } => fail not_ready("bad") }
+        let old = std.json.decode<Lease>(now) ?? sent
+        if !is_new && old.metadata.resourceVersion != sent.metadata.resourceVersion { return Reply { status: 409, body: "" } }
+        sent.metadata.resourceVersion = "${(std.num.parse_u64(old.metadata.resourceVersion) ?? 0) + 1}"
+        std.sys.write_text(file, std.json.encode(sent)) ?? ()
+        Reply { status: 200, body: std.json.encode(sent) }
+    }
+}
+
+fn takes(who: str) -> bool needs { Cluster, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    // Each machine remembers for itself what it saw.
+    std.sys.Fs.make_dir_all("/run/vas/$who") ?? ()
+    take_lease("/run/vas/$who", "vas-change", who, 15)?
+}
+
+test "only one machine gets a lease, and another one gets it when it is given back" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeCluster() } {
+        std.sys.Fs.make_dir_all("/cluster")?
+        assert takes("m1")? && !takes("m2")? && takes("m1")?
+        give_lease("vas-change", "m2")?
+        assert !takes("m2")?
+        give_lease("vas-change", "m1")?
+        assert takes("m2")? && !takes("m1")?
+    } }
+}
+
+test "a lease ends only after its holder was silent for its whole time, by the clock of the taker" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeCluster() } {
+        std.sys.Fs.make_dir_all("/cluster")?
+        assert takes("m1")? && !takes("m2")?
+        std.sys.Clock.sleep(std.time.millis(14_000))
+        assert !takes("m2")?
+        // The holder renews, so the time starts again.
+        assert takes("m1")? && !takes("m2")?
+        std.sys.Clock.sleep(std.time.millis(14_000))
+        assert !takes("m2")?
+        std.sys.Clock.sleep(std.time.millis(1_100))
+        assert takes("m2")? && !takes("m1")?
+    } }
+}
+
+test "a machine that sees a lease for the first time waits its whole time" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeCluster() } {
+        std.sys.Fs.make_dir_all("/cluster")?
+        assert takes("m1")?
+        std.sys.Clock.sleep(std.time.millis(100_000))
+        assert !takes("m3")?
+    } }
+}

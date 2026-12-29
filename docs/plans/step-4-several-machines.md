@@ -23,9 +23,9 @@ The owner approved an agreement between the works (rule L8), and it may say more
 
 ## Tasks
 
-- [ ] Read the access file and refuse everything but a token
-- [ ] Read machines from the cluster and make the wanted state
-- [ ] Accept a machine, and refuse a new key of a known machine
+- [x] Read the access file and refuse everything but a token
+- [x] Read machines from the cluster and make the wanted state
+- [x] Accept a machine, and refuse a new key of a known machine
 - [ ] The service, with the lease for changes
 - [ ] The other machines look at the way in for SSH during a change
 - [ ] `tests/machines.py` on GitHub, with three machines
