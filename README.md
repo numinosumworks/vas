@@ -10,7 +10,7 @@
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: planned.** There is no design and no code yet. It is meant for [Rubedo](https://github.com/numinosumworks/rubedo) with more than one machine, so the other projects are built first.
+> **Status: planned.** The [design](docs/design.md) is approved, and there is no code yet. It works with k3s first and with [Rubedo](https://github.com/numinosumworks/rubedo) later. The other projects are built first.
 
 ## What it will do
 
@@ -22,31 +22,22 @@ The owner chooses which addresses may be used. An agent does the work inside tha
 
 ## Who it is for
 
-One person with a home server or a few machines, and an AI agent that looks after them.
+One person with a Kubernetes cluster of two to about ten Linux machines, and an AI agent that looks after it.
 
 ## Limits
 
 - **For homelabs only.** It is not meant for production or for large clusters.
 - **Linux only,** using what Linux already has: bridges, routes, nftables and WireGuard. No eBPF and no BGP.
-- **Not needed on one machine.** Rubedo starts with the standard network plugins.
+- **Not needed on one machine.** k3s brings its own network, and Rubedo starts with the standard network plugins.
+- **No rules between pods yet.** Vas does not enforce the `NetworkPolicy` rules of your cluster, and warns when they have no effect.
 - **A mistake here can cut off a server,** so Vas must be able to undo its own changes.
 - **Blood is in early pre-alpha** and changes often.
-
-## Open questions
-
-The design has to answer these first:
-
-- How it changes the network settings of Linux. Blood has no package for that yet. The proposal is to start with the programs `ip`, `nft` and `wg`, which needs an exception to L1
-- How it undoes a change by itself when the owner can no longer reach the server
-- How the machines agree on who holds an address, and how a machine that is cut off lets go of it
-- How the WireGuard keys of the machines are made, exchanged and replaced
-- Whether it also works with k3s, besides Rubedo
-- Whether rules for traffic between pods come later
 
 ## Documents
 
 | Document | What it holds |
 |---|---|
+| [Design](docs/design.md) | What Vas does, how it works and when it is done |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
 | [AGENTS.md](AGENTS.md) | Instructions for agents working on this project |
