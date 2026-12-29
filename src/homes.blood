@@ -5,10 +5,13 @@ namespace vas
 @derive(std.Json, std.Eq)
 struct Decision {
     v: u64 = 1,
-    /// Grows with every decision, so that the newest one is known.
+    /// Grows with every decision about the range and the limit, so that the newest one is known.
     epoch: u64 = 0,
     first: str = "",
     last: str = "",
+    /// The same for the emergency stop. It has its own number, because an agent can stop on one machine
+    /// while the owner decides something else on another one.
+    stop: u64 = 0,
     paused: bool = false,
     /// How many changes tools can make in an hour, on each machine.
     limit: u64 = 10,
@@ -121,29 +124,37 @@ fn read_shared() -> Decision needs { std.sys.Fs } { std.json.decode<Decision>(st
 
 fn Decision.range(s: Decision) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
 
-/// Whether `b` is newer than `a`. When two have the same number, all machines choose the same one,
-/// and an emergency stop wins.
-/// A stop wins, so that it is never lost.
-fn is_newer(a: Decision, b: Decision) -> bool {
-    if b.epoch > MOST_EPOCH { return false }
-    if a.epoch != b.epoch { return b.epoch > a.epoch }
-    if a.paused != b.paused { return b.paused }
-    "${b.first} ${b.last} ${b.limit}".cmp("${a.first} ${a.last} ${a.limit}") == .Greater
+/// What counts when a machine knows `a` and hears `b`. All machines come to the same result, in any
+/// order. With the same number, an emergency stop wins, so that it is never lost.
+fn merged(a: Decision, b: Decision) -> Decision {
+    let out = a.clone()
+    let is_later = b.epoch > a.epoch || b.epoch == a.epoch && "${b.first} ${b.last} ${b.limit}".cmp("${a.first} ${a.last} ${a.limit}") == .Greater
+    if b.epoch <= MOST_EPOCH && is_later {
+        out.epoch = b.epoch
+        out.first = b.first.clone()
+        out.last = b.last.clone()
+        out.limit = b.limit
+    }
+    if b.stop <= MOST_EPOCH && (b.stop > a.stop || b.stop == a.stop && b.paused) {
+        out.stop = b.stop
+        out.paused = b.paused
+    }
+    out
 }
 
-/// Stores a decision, unless a newer one is there already. Returns the one that counts now.
+/// Stores what is new in a decision. Returns the one that counts now.
 fn save_decision(s: Decision) -> Decision needs { std.sys.Fs } fails { Refused } {
-    let lock = std.sys.Fs.lock_path("/run/vas/shared.lock") catch { std.sys.IoError { .. } => fail broken_folder() }
+    let lock = std.sys.Fs.lock_path("$DATA/shared.lock") catch { std.sys.IoError { .. } => fail broken_folder() }
     defer lock.release()
     let now = read_shared()
-    if !is_newer(now, s) { return now }
-    write_private(SHARED, std.json.encode(s))?
-    s.clone()
+    let new = merged(now, s)
+    if new != now { write_private(SHARED, std.json.encode(new))? }
+    new
 }
 
 /// Remembers a newer decision, also for the next start.
 fn Homes.learn(mut h: Homes, s: Decision) needs { std.sys.Fs } {
-    if !is_newer(h.shared, s) { return }
+    if merged(h.shared, s) == h.shared { return }
     h.shared = save_decision(s) catch { Refused { .. } => return }
 }
 
@@ -363,7 +374,7 @@ fn Homes.round(mut h: Homes, w: Wanted, accepted: Accepted) -> Vec<Letter> needs
             server: h.server,
             router,
         }
-        if !v.server && v.router { h.keeper.extend(i, now) }
+        if !v.server && v.router && v.wanted { h.keeper.extend(i, now) }
         match h.keeper.plan(i, v, now) {
             .Nothing => {}
             .Renew => {

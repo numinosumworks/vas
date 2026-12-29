@@ -126,20 +126,20 @@ fn done_answer(effects: Effects, warnings: Vec<str>, next: Vec<Step>) -> str { s
 
 fn nothing_to_do() -> str { std.json.encode(ChangeAnswer { ok: true }) }
 
-fn log_system(effects: Effects, result: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+fn log_system(effects: Effects, result: str, confirm: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let lines: Vec<str> = if result == "" { effects.lines.clone() } else { [] }
-    let line = Logged { time: std.time.format_rfc3339(std.sys.Clock.wall()), user: "root", action: effects.action.clone(), target: effects.target.clone(), lines, result: result.clone() }
+    let line = Logged { time: std.time.format_rfc3339(std.sys.Clock.wall()), user: "root", action: effects.action.clone(), target: effects.target.clone(), lines, confirm: confirm.clone(), result: result.clone() }
     add_line(DATA, "changes.log", std.json.encode(line), .Flushed) catch { std.sys.IoError { .. } => fail not_logged() }
 }
 
 /// Logs the change, makes it, and logs how it ended.
-fn with_log(effects: Effects, work: || -> Result<(), Refused>) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
-    log_system(effects, "")?
+fn with_log(effects: Effects, confirm: str, work: || -> Result<(), Refused>) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    log_system(effects, "", confirm)?
     if work() is .Err(e) {
-        log_system(effects, "failed: ${e.code}") ?? ()
+        log_system(effects, "failed: ${e.code}", confirm) ?? ()
         fail Refused { code: e.code.clone(), cause: e.cause.clone() }
     }
-    log_system(effects, "done") ?? ()
+    log_system(effects, "done", confirm) ?? ()
 }
 
 fn must_be_installed() needs { std.sys.Fs } fails { Refused } {
@@ -171,6 +171,8 @@ fn port_words(port: str, user: str) -> str { "UDP port $port is used by ${if use
 /// Refuses when another program has a port that Vas needs. The service of Vas may have its own already.
 fn check_ports() needs { std.sys.Process } fails { Refused } {
     for port in [TUNNEL_PORT.clone(), "$PEER_PORT", "$WAY_IN_PORT"] {
+        // The tunnel of an earlier installation stays when the program is gone.
+        if port == TUNNEL_PORT && (run("wg", ["show", TUNNEL, "listen-port"]) ?? "").trim() == port { continue }
         let user = port_user(port)
         if user != "" && user != "vas" { fail Refused { code: "PORT_IN_USE", cause: "${port_words(port, user)}, and Vas needs it. Nothing was changed. sudo ss -lunp 'sport = :$port' shows it" } }
     }
@@ -184,22 +186,36 @@ fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, s
     }
     check_machine()?
     check_ports()?
+    // The decisions and the way back of an earlier installation can be here, without its program or its unit.
+    let had_program = there(PROGRAM)
+    let had_unit = there(UNIT)
+    let is_new = !had_program && !had_unit && !there(DATA) && !there(LIBRARY)
     let effects = Effects { action: INSTALL, target: VERSION, lines: ["Installed Vas $VERSION as the service vas. It changes no network until sudo vas on"] }
     try {
-        if (run("getent", ["group", "vas"]) ?? "") == "" { let _ = run("groupadd", ["--system", "vas"])? }
         let _ = run("install", ["-d", "-m", "0700", DATA])?
+        if (run("getent", ["group", "vas"]) ?? "") == "" {
+            let _ = run("groupadd", ["--system", "vas"])?
+            write_private(OWN_GROUP, "")?
+        }
         let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Refused { code: "INSTALL_FAILED", cause: "the program cannot find itself" } }
         put_program(own, PROGRAM)?
         put_file(UNIT, SERVICE)?
-        log_system(effects, "")?
+        log_system(effects, "", "")?
         restart_service()?
         let _ = run("systemctl", ["enable", "vas"])?
         wait_healthy(VERSION, .None)?
     } catch { Refused { cause, .. } => {
-        remove_all() ?? ()
-        fail Refused { code: "INSTALL_FAILED", cause: "$cause. Everything was removed again" }
+        if is_new {
+            remove_all() ?? ()
+            fail Refused { code: "INSTALL_FAILED", cause: "$cause. Everything was removed again" }
+        }
+        let _ = run("systemctl", ["disable", "--now", "vas.service"]) ?? ""
+        if !had_program { remove_file(PROGRAM) ?? () }
+        if !had_unit { remove_file(UNIT) ?? () }
+        let _ = run("systemctl", ["daemon-reload"]) ?? ""
+        fail Refused { code: "INSTALL_FAILED", cause: "$cause. The decisions, the key and the way back of the earlier installation are still in $DATA and $LIBRARY" }
     } }
-    log_system(effects, "done")?
+    log_system(effects, "done", "")?
     done_answer(effects, ["An agent must run as a user who cannot use sudo without a password. Let it use Vas with: sudo usermod --append --groups vas USER"], [owner_step("sudo vas range FIRST LAST"), owner_step("sudo vas on")])
 }
 
@@ -221,7 +237,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
     let lines: Vec<str> = ["Every pod on ${member.me} that has its own network starts again and gets a new address. Apps have 30 seconds to stop"]
     if is_server {
         lines.push("k3s starts again without Flannel and ServiceLB, by the new file $K3S_FILE")
-        lines.push("Vas gets an account in the cluster. It can read machines, pods, services and rules between pods, and write only the addresses of services. It cannot read Secrets")
+        lines.push("Vas gets an account in the cluster. It can read machines, pods, services and rules between pods, and write only the addresses of services, and what the machines tell each other in the namespace $SPACE. It cannot read Secrets")
     } else { lines.push("k3s starts again and uses the network of Vas") }
     lines.push("The devices and firewall rules that Flannel leaves behind are removed. Other rules stay as they are")
     lines.push("When Nekyia runs here, lift its emergency stop first, because it does not learn new addresses of pods during a stop")
@@ -232,7 +248,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
     if unless_confirmed(effects, warnings, if is_server { ON } else { "on --config ${shell_word(file)}" }, confirm) is .Some(preview) { return preview }
     let files = switch_files(is_server)
     let back = WayBack { name: SWITCH, script: switch_back(unit, files, new_folders(files)), seconds: SWITCH_SECONDS }
-    with_log(effects) { => try {
+    with_log(effects, confirm) { => try {
         let ways = ways_of(look()?, Wanted { range: "", cluster: "" })
         let before = Home.answering(ways)
         let access = if is_server { make_account()? } else { read_config(file)? }
@@ -241,6 +257,8 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
         with_way_back(back) { => try {
             make_switch_files(files)?
             let _ = run_for("sh", ["-c", "unit=$unit\n$SWITCH_HEAD$SWITCH_GO"], LONG_NS)?
+            // When this took too long, the way back has already run.
+            if !there("$BACKS/$SWITCH.armed") { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "it took too long" } }
             // From here on, the service makes the network.
             write_private(ACCEPTED, std.json.encode(Accepted { v: 1, me: member.me.clone(), cluster: member.cluster.clone() }))?
             wait_switched(access, member.me)?
@@ -286,8 +304,10 @@ fn turn_off(confirm: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Cl
     if !is_on() { return nothing_to_do() }
     let effects = Effects { action: OFF, target: "this machine", lines: back_lines() }
     if unless_confirmed(effects, [OTHERS_WAIT], OFF, confirm) is .Some(preview) { return preview }
-    with_log(effects) { => try { go_back_to_k3s()? } }?
-    done_answer(effects, [OTHERS_WAIT], [])
+    with_log(effects, confirm) { => try { go_back_to_k3s()? } }?
+    let warnings: Vec<str> = [OTHERS_WAIT]
+    if k3s_unit() == "k3s" { for l in clear_addresses(read_shared().range()) { warnings.push(l.clone()) } }
+    done_answer(effects, warnings, [])
 }
 
 /// The program that this machine needs, as releases name it.
@@ -327,7 +347,7 @@ fn upgrade_program(file: str, confirm: str) -> str needs { std.sys.Process, std.
     if is_older(release.version, own) { fail Refused { code: "RELEASE_INVALID", cause: "version ${release.version} is older than $own, which runs now. sudo vas rollback goes back" } }
     let effects = Effects { action: UPGRADE, target: release.version.clone(), lines: version_lines(own, release.version) }
     if unless_confirmed(effects, [ONE_BY_ONE], "upgrade --file ${shell_word(file)}", confirm) is .Some(preview) { return preview }
-    with_log(effects) { => try {
+    with_log(effects, confirm) { => try {
         let candidate = "$SPARE.new"
         std.sys.Fs.make_dir_all(LIBRARY) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$LIBRARY cannot be made" } }
         std.sys.Fs.write_durable(candidate, release.program, .Stable) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "the new version cannot be written to the disk" } }
@@ -348,7 +368,7 @@ fn rollback_program(confirm: str) -> str needs { std.sys.Process, std.sys.Fs, st
     let own = version_of(PROGRAM) ?? "that does not start"
     let effects = Effects { action: ROLLBACK, target: target.clone(), lines: version_lines(own, target) }
     if unless_confirmed(effects, [ONE_BY_ONE], ROLLBACK, confirm) is .Some(preview) { return preview }
-    with_log(effects) { => try {
+    with_log(effects, confirm) { => try {
         let candidate = "$SPARE.new"
         put_program(SPARE, candidate)?
         defer std.sys.Fs.remove(candidate) ?? ()
@@ -356,6 +376,9 @@ fn rollback_program(confirm: str) -> str needs { std.sys.Process, std.sys.Fs, st
     } }?
     done_answer(effects, [ONE_BY_ONE], [read_step("status")])
 }
+
+/// This file says that Vas made the group `vas`.
+const OWN_GROUP: str = "/var/lib/vas/group"
 
 /// Removes every file and service of Vas. The network of pods must be gone already.
 fn remove_all() needs { std.sys.Process, std.sys.Fs } fails { Refused } {
@@ -367,23 +390,39 @@ fn remove_all() needs { std.sys.Process, std.sys.Fs } fails { Refused } {
         remove_file("$UNITS/$u")?
     }
     let _ = run("systemctl", ["daemon-reload"])?
+    let is_own_group = there(OWN_GROUP)
     let _ = run("rm", ["-r", "-f", PROGRAM, LIBRARY, DATA, "/run/vas"])?
-    if (run("getent", ["group", "vas"]) ?? "") != "" { let _ = run("groupdel", ["vas"])? }
+    if is_own_group && (run("getent", ["group", "vas"]) ?? "") != "" { let _ = run("groupdel", ["vas"])? }
+}
+
+/// Takes the home addresses of Vas out of the services, because nobody answers for them any more.
+/// Returns what could not be done.
+fn clear_addresses(range: HomeRange) -> Vec<str> needs { std.sys.Process } {
+    let list = std.json.decode<ServiceList>(kubectl(["get", "services", "--all-namespaces", "--output=json"]) ?? "") catch { std.json.Bad { .. } => return ["the services cannot be read, so they can still show home addresses for which nobody answers"] }
+    let failed: Vec<str> = []
+    for s in wanting(list) {
+        if !range.allows(s.address()) { continue }
+        let done = try kubectl(["patch", "service", s.metadata.name.clone(), "--namespace=${s.metadata.space}", "--subresource=status", "--type=merge", "--patch={\"status\":{\"loadBalancer\":{\"ingress\":null}}}"])
+        if done.is_err() { failed.push("the service ${shorten(s.title(), 300)} still shows its home address, and nobody answers there") }
+    }
+    failed
 }
 
 fn uninstall_all(confirm: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Refused } {
     // Also in the middle of a switch.
     let was_on = there("$BACKS/$SWITCH.sh") && (there(POD_FILE) || there("$BACKS/$SWITCH.armed"))
     let is_server = k3s_unit() == "k3s"
+    let range = read_shared().range()
     if !there(PROGRAM) && !there(UNIT) && !there(DATA) { return nothing_to_do() }
     let effects = Effects { action: UNINSTALL, target: "this machine", lines: if was_on { back_lines() } else { [] } }
     if is_server { effects.lines.push("Removes the account and the namespace $SPACE from the cluster. Vas on other machines then cannot read the cluster any more") }
     effects.lines.push("Removes the service, the program, the group vas, and $DATA with all decisions, keys and logs. This cannot be undone")
     let warnings: Vec<str> = if was_on { [OTHERS_WAIT] } else { [] }
     if unless_confirmed(effects, warnings, UNINSTALL, confirm) is .Some(preview) { return preview }
-    with_log(effects) { => try {
+    with_log(effects, confirm) { => try {
         if was_on { go_back_to_k3s()? }
         if is_server {
+            for l in clear_addresses(range) { warnings.push(l.clone()) }
             let _ = kubectl(["delete", "--ignore-not-found", "--wait=false", "clusterrolebinding/vas", "clusterrole/vas", "namespace/$SPACE"]) catch { Refused { cause, .. } => {
                 warnings.push("$cause, so the namespace $SPACE is still in the cluster")
                 ""

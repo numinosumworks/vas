@@ -4,7 +4,7 @@ namespace vas
 
 /// One file for each address that a pod has. `/run` is empty after a restart, and so are the pods.
 const PODS: str = "/run/vas/pods"
-const PODS_LOCK: str = "/run/vas/pods.lock"
+const PODS_LOCK: str = "/var/lib/vas/pods.lock"
 const LAST_GIVEN: str = "/run/vas/last"
 /// A pod that is just starting has an address before it has a device.
 const YOUNG_SECONDS: i64 = 60

@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
-from cluster import Watch, accept, given, opens, set_range, start, state, waiting, web  # noqa: E402
+from cluster import Watch, accept, given, opens, range_of, set_range, start, state, waiting, web  # noqa: E402
 from lab import Failed, main, say, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
@@ -53,7 +53,9 @@ def confirmed(m, command):
 
 
 def owner(m, command):
-    return json.loads(m.run(f"vas {command} --json", check=False))
+    """The owner looks at the preview and confirms it."""
+    said = json.loads(m.run(f"vas {command} --json", check=False))
+    return json.loads(m.run(f"vas {command} --confirm {said['confirm']} --json", check=False)) if said.get("confirm") else said
 
 
 def test(lab):
@@ -83,6 +85,22 @@ def test(lab):
         if not any(w in said.lower() for w in ("denied", "not permitted", "unable to access")) or "removed" in said:
             raise Failed(f"the agent could do: {command}: {said}")
     say("PASS a user outside the group gets no answer, and the agent cannot read a key or change a file or device")
+
+    # Whoever can open a lock file can hold it for ever, and stop Vas with that.
+    for user in ("agent", "stranger"):
+        found = a.run(f"runuser -u {user} -- find /run/vas /var/lib/vas -type f -readable 2>/dev/null", check=False).split()
+        if any(f.endswith(("lock", "changing")) for f in found):
+            raise Failed(f"{user} can open a lock: {found}")
+        held = [f"/run/vas/{f}" for f in ("changing", "pods.lock", "shared.lock")] + [f"/var/lib/vas/{f}" for f in ("changing", "pods.lock", "shared.lock")] + found
+        for i, f in enumerate(held):
+            a.run(f"systemd-run --unit=hold-{user}-{i} --uid={user} --collect flock --no-fork {f} sleep 120", check=False)
+    a.kubectl("delete pod -l app=web --field-selector spec.nodeName=m1")
+    a.kubectl("rollout status daemonset web --timeout=60s", timeout=90)
+    if not owner(a, "limit 11").get("changed") or not owner(a, "limit 10").get("changed"):
+        raise Failed("a user who holds files stops the owner")
+    a.run("systemctl stop 'hold-*'", check=False)
+    say("PASS a user who tries to hold every lock stops no new pod and no decision of the owner")
+    before = decisions()
 
     # Everything that only the owner can do.
     tries = {"range 192.168.77.2 192.168.77.200": "sudo vas range 192.168.77.2 192.168.77.200", "accept m2": "sudo vas accept m2", "resume": "sudo vas resume", "limit 100": "sudo vas limit 100", "connect --config /tmp/x": "sudo vas connect --config /tmp/x"}
@@ -192,7 +210,7 @@ def test(lab):
     works(a, one, two)
     say("PASS fault 3, something removes the firewall table again and again: firewall-table on m2")
 
-    loop(a, "ip route del 10.42.1.0/24")
+    loop(a, f"ip route del {range_of(b)}")
     explain(a, one, two, "route", "m1", 180)
     end_loop(a)
     works(a, one, two)
@@ -206,7 +224,7 @@ def test(lab):
 
     a.run(f"ip -n {here['space']} route del default")
     explain(a, one, two, "pod-settings", "m1")
-    a.run(f"ip -n {here['space']} route add default via 10.42.0.1")
+    a.run(f"ip -n {here['space']} route add default via {range_of(a).replace('.0/24', '.1')}")
     works(a, one, two)
     say("PASS fault 6, a pod without its route: pod-settings on m1")
 

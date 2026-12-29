@@ -3,7 +3,7 @@ name: machines
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/access.blood, src/cluster.blood, src/machines.blood, src/serve.blood, tests/machines.py, tools/cluster.py, tools/lab.py, .github/workflows/machines.yml]
+    paths: [src/main.blood, src/home.blood, src/access.blood, src/cluster.blood, src/machines.blood, src/serve.blood, tests/machines.py, tools/cluster.py, tools/lab.py, .github/workflows/machines.yml]
 
 permissions:
   contents: read

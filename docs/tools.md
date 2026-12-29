@@ -95,9 +95,9 @@ Only the administrator can use these. They are not in the list over MCP.
 | `sudo vas on [--config FILE] [--confirm VALUE]` | Takes over the network from Flannel and ServiceLB. First on the machine with the control server, then on the others with the file that the first one wrote. Shows a preview first |
 | `sudo vas off [--confirm VALUE]` | Gives the network back to k3s. Shows a preview first |
 | `sudo vas accept MACHINE [--confirm VALUE]` | Accepts a new machine, or a machine with a new key. Shows the key first |
-| `sudo vas resume` | Ends the emergency stop |
-| `sudo vas limit NUMBER` | Sets how many changes agents can make in an hour |
-| `sudo vas connect [--config FILE]` | Makes an account in the k3s of this machine and uses it, or uses the access in this file, in the form of `kubectl` and with a token |
+| `sudo vas resume [--confirm VALUE]` | Ends the emergency stop |
+| `sudo vas limit NUMBER [--confirm VALUE]` | Sets how many changes agents can make in an hour |
+| `sudo vas connect [--config FILE] [--confirm VALUE]` | Makes an account in the k3s of this machine and uses it, or uses the access in this file, in the form of `kubectl` and with a token |
 | `sudo vas upgrade --file PATH [--confirm VALUE]` | Changes to the version in a signed release file, and back by itself when that one is not healthy. Shows a preview first |
 | `sudo vas rollback [--confirm VALUE]` | Goes back to the version before. Shows a preview first |
 | `sudo vas backup FOLDER` | Saves the decisions of the owner and the log of changes in a new folder there. Without keys and tokens |

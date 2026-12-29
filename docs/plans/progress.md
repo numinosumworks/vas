@@ -66,7 +66,13 @@ The list from [the design](../design.md). A box is ticked only after the command
 | The timer of the way back is a service of systemd that sleeps, not a timer unit | Every `systemctl daemon-reload` starts the count of a timer unit again. In [run 52567310284](https://github.com/numinosumworks/vas/actions/runs/52567310284) three machines went back after 194 to 239 seconds instead of 120. The source of systemd 257 confirms it (`timer_coldplug` in `src/core/timer.c`). Which program reloaded systemd there is not known |
 | Another machine tries SSH during a change, over UDP port 984 through the tunnel | A connection of a machine to itself does not show that the owner can get in. Only port 22 is tried. A machine with SSH on another port has no such check, and the operator skill says so |
 | Only Flannel of the kinds vxlan and wireguard-native can be replaced | The others leave parts that were not tested |
-| I cancelled runs of older commits: 52563389361, 52567310400, 52568558415, and queued ones that never began | The free machines of GitHub are shared by all projects of the owner, and the newest commit has its own run of each |
+| I cancelled runs of older commits: 52563389361, 52567310400, 52568558415, the `takeback` runs 52570548516 and 52574141453 while they ran, and queued ones that never began | The free machines of GitHub are shared by all projects of the owner, and the newest commit has its own run of each. The two `takeback` runs still had the timer that a reload of systemd starts again |
+| The emergency stop has its own number, apart from the range and the limit | With one number, a stop on one machine could bring back an older range from another one, or a new range could end a stop. The [review](review-4-8.md) found it |
+| `resume`, `limit` and `connect` also need `--confirm`, and `connect` waits for the end of a stop | The agreement says that only `pause` works at once |
+| Locks are in `/var/lib/vas`, which only root can open | Any user could hold a lock in `/run/vas` and block new pods and `pause` |
+| `uninstall` and `backup` work during an emergency stop | When the service is broken, the stop cannot be lifted, and the owner must still be able to remove Vas |
+| A failed `install` over an earlier installation keeps its decisions, key and way back | They belong to the owner and cannot be made again |
+| `off` and `uninstall` on the control server take the home addresses out of the services | Nobody answers for them any more. The address of a service in the cluster would say otherwise |
 
 ## From the owner during the night
 
@@ -101,6 +107,7 @@ Nothing.
 
 ## Next
 
-1. Look at the runs of commit 340aef7, and of 0cc0004 (`power`), 2db99dd (`official`, `speed`) and a2d6024 (`fresh-agent`). Repair a red one first.
-2. Repair what the review of steps 2 to 8 finds. It comes from the worktree `review-steps-1-3`, branch `test/review-steps-2-8`.
+1. Look at the runs of the newest commit. Repair a red one first.
+2. In [run 52574141037](https://github.com/numinosumworks/vas/actions/runs/52574141037) on x86-64, a pod on a machine that had lost power crashed again and again. The network of Vas on that machine was right. The reason is not known. When it fails again, the test now prints the pods and their last words.
+3. Let the reviewer look at the repairs of the [second review](review-4-8.md).
 3. Write the final text of pull request 6.

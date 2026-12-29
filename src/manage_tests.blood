@@ -72,20 +72,27 @@ test "an emergency stop refuses every change, also of the owner, until the owner
         std.sys.write_text("/full", "")?
         assert ask(agent(), "pause", "", "").contains("\"changed\":true")
         std.sys.Fs.remove("/full")?
-        assert read_shared().paused && read_shared().epoch == 2 && read_shared().last == "192.168.77.250"
+        assert read_shared().paused && read_shared().epoch == 1 && read_shared().stop == 1 && read_shared().last == "192.168.77.250"
         for (tool, args) in [("move", "{\"address\":\"$ONE_HOME\",\"to\":\"m3\"}"), ("doctor", "{\"repair\":true}"), ("accept", "{\"machine\":\"m4\"}"), ("range", "{\"first\":\"192.168.77.240\",\"last\":\"192.168.77.241\"}"), ("limit", "{\"changes_an_hour\":3}")] {
             let said = ask(owner(), tool, args, "")
             assert said.contains("CHANGES_PAUSED") && said.contains("sudo vas resume")
         }
         for tool in ["status", "addresses", "doctor"] { assert ask(agent(), tool, "", "").starts_with("{\"v\":1,\"ok\":true") }
-        assert ask(owner(), "resume", "", "").contains("\"changed\":true") && !read_shared().paused
+        assert ask(owner(), "resume", "", "").contains("\"changed\":false") && read_shared().paused
+        assert confirmed("resume", "").contains("\"changed\":true") && !read_shared().paused
     } }
+}
+
+/// The owner looks at the preview and confirms it.
+fn confirmed(tool: str, args: str) -> str needs { Cluster, Home, Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let seen = std.json.decode<ChangeAnswer>(ask(owner(), tool, args, "")) ?? ChangeAnswer { ok: false }
+    ask(owner(), tool, args, seen.confirm)
 }
 
 test "tools make at most the allowed number of changes in an hour" {
     provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
         small_cluster()?
-        assert ask(owner(), "limit", "{\"changes_an_hour\":3}", "").contains("\"changed\":true")
+        assert confirmed("limit", "{\"changes_an_hour\":3}").contains("\"changed\":true")
         for n in ["0", "101", "\"3\"", "-1"] { assert ask(owner(), "limit", "{\"changes_an_hour\":$n}", "").contains("WRONG_USE") }
         let count: u64 = 0
         for _ in 0..5 {

@@ -1,0 +1,193 @@
+namespace vas
+
+// The second review, of steps 4 to 8, by an agent that did not write the code. Two things were changed
+// with the repairs: `agreed` calls the new `merged`, and `connect` is confirmed now. The numbers are those of docs/plans/review-4-8-cases.md. A test
+// that fails is a finding in docs/plans/review-4-8.md.
+
+/// The decision that both machines have after they heard each other.
+fn agreed(a: Decision, b: Decision) -> Decision { merged(a, b) }
+
+test "R2 H10 an emergency stop by an agent does not bring back a range that the owner made smaller" {
+    // Both machines know the same decision. Then the owner decides on m2, and an agent stops on m1
+    // before m1 heard about that.
+    let common = Decision { epoch: 5, first: "192.168.77.200", last: "192.168.77.250" }
+    let owner_says = Decision { epoch: 6, first: "192.168.77.240", last: "192.168.77.250" }
+    let agent_says = Decision { epoch: 6, first: common.first.clone(), last: common.last.clone(), paused: true }
+    assert agreed(owner_says, agent_says).first == "192.168.77.240" && agreed(agent_says, owner_says).first == "192.168.77.240"
+}
+
+test "R2 A6 an emergency stop is not lifted by two decisions of the owner on another machine" {
+    let stopped = Decision { epoch: 6, first: "192.168.77.240", last: "192.168.77.250", paused: true }
+    // The owner changed the range and the limit on m2, and never lifted a stop.
+    let other = Decision { epoch: 7, first: "192.168.77.240", last: "192.168.77.245", limit: 5 }
+    assert agreed(stopped, other).paused && agreed(other, stopped).paused
+}
+
+test "R2 A6 the stop of an agent on m1 keeps what the owner decided on m2, through the real commands" {
+    let decided_on_m2 = Decision { epoch: 2, first: "192.168.77.245", last: "192.168.77.250", limit: 3 }
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        assert ask(agent(), "pause", "", "").contains("\"changed\":true")
+        // Now m1 hears m2.
+        let now = save_decision(decided_on_m2)?
+        assert now.paused && now.first == "192.168.77.245" && now.limit == 3
+    } }
+}
+
+test "R2 M7 a new machine still gets in after another machine was away during the first attempt" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        // m2 does not answer after the change. The router and SSH still do, so nothing was cut off here.
+        provide { FakeLinux([]), FakeHome("nft -f", ["the router", "SSH on 192.168.77.11"]), FixedCluster() } {
+            let first = one_round()
+            assert first.faults.any { f => f.code == "CHANGE_TAKEN_BACK" }
+        }
+        std.sys.Clock.sleep(std.time.millis(60_000))
+        std.sys.write_text("/calls", "")?
+        provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+            let second = one_round()
+            let causes = std.text.join(second.faults.filter({ f => f.code == "CHANGE_TAKEN_BACK" }).map({ f => f.cause.clone() }), "; ")
+            assert causes == ""
+            assert there(WANTED)
+        }
+    }
+}
+
+test "R2 A6 during an emergency stop a new machine does not take part" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        write_private(WANTED, std.json.encode(Wanted { range: "10.42.0.0/24", cluster: "10.42.0.0/16" }))?
+        write_private(SHARED, std.json.encode(Decision { epoch: 2, paused: true }))?
+        let _ = one_round()
+        let names = std.text.join((saved_wanted() ?? Wanted { range: "", cluster: "" }).others.map({ o => o.name.clone() }), ", ")
+        assert names == ""
+    } }
+}
+
+test "R2 H10 one machine alone stops answering for an address that left the range, also without the control server" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), HomeCluster() } {
+        write_services([service("a", ONE_HOME, "")])?
+        std.sys.write_text("/router", "")?
+        let h = start_homes("192.168.77.240")?
+        let alone = two_others()
+        alone.others = []
+        h.nodes = ["m1"]
+        for _ in 0..40 {
+            let _ = h.round(alone, owner_took([]))
+            // The cluster of this test always lists three machines, and this one has only itself.
+            h.nodes = ["m1"]
+            h.keeper.machines = 1
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        assert h.keeper.books[0].until > std.sys.Clock.now()
+        std.sys.write_text("/down", "")?
+        h.learn(Decision { epoch: 2, first: "192.168.77.245", last: "192.168.77.250" })
+        for _ in 0..60 {
+            let _ = h.round(alone, owner_took([]))
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        assert h.keeper.books[0].until <= std.sys.Clock.now()
+    } }
+}
+
+test "R2 explain does not say that a way to an address works when it asked only the router" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        std.sys.write_text("/router", "")?
+        let f = facts()
+        let t = Trace {}
+        let step = try {
+            follow(f, here_point(f, "here"), here_point(f, "9.9.9.9"), mut t)?
+            "works"
+        } catch {
+            Broken { step, .. } => step,
+            Refused { code, .. } => code,
+        }
+        // The setup is right only when the way gets as far as the router.
+        assert calls().any { c => c.contains("192.168.77.1") }
+        assert step != "works" || calls().any({ c => c.contains("9.9.9.9") }) || t.doubts.any({ d => d.contains("9.9.9.9") })
+    } }
+}
+
+test "R2 explain does not say that a way works without one step or doubt" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        small_cluster()?
+        let said = std.json.decode<Explanation>(explain_answer(ExplainArgs { from: "home", to: "here" }))?
+        assert !said.works || !said.steps.is_empty() || !said.doubts.is_empty()
+    } }
+}
+
+test "R2 A12 the log of a confirmed change says which approval it had" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        let seen = std.json.decode<ChangeAnswer>(ask(owner(), "accept", "{\"machine\":\"m4\"}", ""))?
+        assert std.json.decode<ChangeAnswer>(ask(owner(), "accept", "{\"machine\":\"m4\"}", seen.confirm))?.changed
+        assert std.sys.Fs.read_text("$DATA/changes.log")?.contains(seen.confirm)
+    } }
+}
+
+test "R2 A12 connect is in the log of changes" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
+        for folder in ["/proc/self", DATA, "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text("/proc/self/status", "Uid:\t0\t0\t0\t0\n")?
+        let config = config_text(Access { server: "https://127.0.0.1:6444", ca: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n", token: "abc" })
+        write_private("/config", config)?
+        let shown = std.json.decode<ChangeAnswer>(connect_command(tool_options(["--config", "/config"])?)?.1)?
+        assert !shown.changed && !there(ACCESS)
+        let (code, said) = connect_command(tool_options(["--config", "/config", "--confirm", shown.confirm.clone()])?)?
+        assert code == 0 && !said.contains("abc")
+        assert (std.sys.Fs.read_text("$DATA/changes.log") ?? "").contains("connect")
+    }
+}
+
+test "R2 A6 connect is refused during an emergency stop, as every other change of the owner" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
+        for folder in ["/proc/self", DATA, "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text("/proc/self/status", "Uid:\t0\t0\t0\t0\n")?
+        write_private(SHARED, std.json.encode(Decision { epoch: 2, paused: true }))?
+        write_private("/config", config_text(Access { server: "https://127.0.0.1:6444", ca: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n", token: "abc" }))?
+        assert connect_command(tool_options(["--config", "/config"])?)?.1.contains("CHANGES_PAUSED")
+    }
+}
+
+test "R2 I5 an installation that fails does not delete the decisions and the way back that were there before" {
+    // The program file is gone, for example after a restored disk, but the network was switched before.
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux(["systemctl restart vas"]), std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        for folder in [DATA, BACKS, "/run/systemd/system", "/sys/module/wireguard", "/etc/systemd/system", "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
+        write_private(ACCEPTED, std.json.encode(owner_took([("m2", SHARED_2)])))?
+        write_private("$BACKS/$SWITCH.sh", "the way back to Flannel")?
+        let code = try {
+            let _ = install_service()?
+            "installed"
+        } catch { Refused { code, .. } => code }
+        assert code == "INSTALL_FAILED"
+        let removed = calls().filter { c => c.starts_with("rm -r -f") }
+        assert std.text.join(removed, "; ") == ""
+    }
+}
+
+test "R2 M2 a known machine with another key keeps the old one, and gets no second place" {
+    let shown = list_of([key_of("m2", SHARED_3)])
+    let found = machines_from(ClusterSays { me: "m1", nodes: list_of(three()), keys: shown }, owner_took([("m2", SHARED_2)]), [])?
+    assert found.wanted.others.len() == 1 && found.wanted.others[0].key == SHARED_2
+    assert found.faults.any { f => f.code == "MACHINE_NOT_ACCEPTED" && f.machine == "m2" && f.key == SHARED_3 }
+}
+
+test "R2 A4 a confirmed move counts only for the same address, machine and state" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        for guess in ["0000000000000000", "x", " "] {
+            let said = ask(agent(), "move", "{\"address\":\"$ONE_HOME\",\"to\":\"m3\"}", guess)
+            assert !said.contains("\"changed\":true")
+        }
+        assert !asked().contains("PUT")
+    } }
+}
+
+test "R2 A9 a report without names hides every name, address and key of this cluster" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        std.sys.write_text("$DATA/events.log", "{\"time\":\"t\",\"event\":\"fault\",\"about\":\"shop.example\",\"code\":\"secret-host\",\"cause\":\"m2 at 192.168.77.12\"}\n")?
+        let said = ask(agent(), "report", "", "")
+        for text in ["shop.example", "secret-host", "192.168.", "10.42.", "m2", "web/a", SHARED_2, KEY_2] { assert !said.contains(text) }
+    } }
+}

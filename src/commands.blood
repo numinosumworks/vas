@@ -67,7 +67,8 @@ fn command_call(name: str, rest: [str]) -> ToolCall fails { WrongUse } {
         "report" => ([], ["--with-names"], 0),
         "move" | "range" => (["--confirm"], [], 2),
         "accept" => (["--confirm"], [], 1),
-        "limit" => ([], [], 1),
+        "limit" => (["--confirm"], [], 1),
+        "resume" => (["--confirm"], [], 0),
         _ => ([], [], 0),
     }
     let w = read_words(rest, values, marks)?
@@ -97,9 +98,9 @@ fn usage_of(name: str) -> Option<str> {
         "move" => .Some("vas move ADDRESS MACHINE [--confirm VALUE]"),
         "range" => .Some("sudo vas range FIRST LAST [--confirm VALUE]"),
         "accept" => .Some("sudo vas accept MACHINE [--confirm VALUE]"),
-        "resume" => .Some("sudo vas resume"),
-        "limit" => .Some("sudo vas limit NUMBER"),
-        "connect" => .Some("sudo vas connect [--config FILE]"),
+        "resume" => .Some("sudo vas resume [--confirm VALUE]"),
+        "limit" => .Some("sudo vas limit NUMBER [--confirm VALUE]"),
+        "connect" => .Some("sudo vas connect [--config FILE] [--confirm VALUE]"),
         _ => .None,
     }
 }
@@ -142,15 +143,19 @@ fn words_of(args: [str]) -> str {
 
 /// Without a file, it makes the account in the k3s of this machine.
 fn connect_command(options: ToolOptions) -> (u8, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { WrongUse } {
-    let w = read_words(options.rest, ["--config"], [])?
+    let w = read_words(options.rest, ["--config", "--confirm"], [])?
     let file = w.values.lookup("--config") ?? ""
     if !w.plain.is_empty() { fail WrongUse {} }
     if !is_administrator() { return (2, needs_owner("connect${words_of(options.rest)}")) }
     try {
+        not_while_paused()?
         if file == "" && k3s_unit() != "k3s" { fail not_ready("this machine has no control server of k3s. Give the access with --config FILE") }
-        let access = if file == "" { make_account()? } else { read_config(file)? }
-        save_access(access)?
-        (0, std.json.encode(ChangeAnswer { ok: true, changed: true, effects: .Some(Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on"] }) }))
+        let server = if file == "" { "the k3s of this machine, with the account that Vas makes there" } else { read_config(file)?.server }
+        let effects = Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on: $server"] }
+        let confirm = w.values.lookup("--confirm") ?? ""
+        if unless_confirmed(effects, [], if file == "" { "connect" } else { "connect --config ${shell_word(file)}" }, confirm) is .Some(preview) { return (if confirm == "" { 0 } else { 2 }, preview) }
+        with_log(effects, confirm) { => try { save_access(if file == "" { make_account()? } else { read_config(file)? })? } }?
+        (0, done_answer(effects, [], []))
     } catch { Refused { code, cause } => (2, refused(Refused { code, cause })) }
 }
 

@@ -83,7 +83,7 @@ Vas is the network of a small Kubernetes cluster. It gives every pod an address,
 | New pods get an address and are connected | A new service gets no home address |
 | A home address moves when its machine fails | A new machine does not take part |
 
-Only the owner can lift it, with `sudo vas resume`.
+Only the owner can lift it, with `sudo vas resume`. A stop stays on when the owner decides something else at the same moment on another machine. The owner can still use `sudo vas backup` and `sudo vas uninstall` during a stop. A machine that joined the cluster during the stop waits with `CHANGES_PAUSED` in `vas status`.
 
 ## What to know about failures
 

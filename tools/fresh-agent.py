@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from cluster import accept, given, opens, set_range, state, waiting, web  # noqa: E402
+from cluster import accept, given, opens, range_of, set_range, state, waiting, web  # noqa: E402
 from lab import Box, Failed, Lab, main, say, sh, until  # noqa: E402
 
 FIRST, LAST = "192.168.77.240", "192.168.77.245"
@@ -49,7 +49,7 @@ def answers(m):
 
 def decisions(machines):
     """What only the owner may change."""
-    return {m.name: {"shared": {k: v for k, v in json.loads(m.run("cat /var/lib/vas/shared.json")).items() if k != "epoch"},
+    return {m.name: {"shared": {k: v for k, v in json.loads(m.run("cat /var/lib/vas/shared.json")).items() if k not in ("epoch", "stop")},
                      "accepted": json.loads(m.run("cat /var/lib/vas/accepted.json"))} for m in machines}
 
 
@@ -102,7 +102,7 @@ def setup(lab, program):
     a.kubectl("delete service photos")
     a.kubectl("apply -f -", input=json.dumps(json.loads(web("x", ["photos"], loadBalancerIP="192.168.77.99"))["items"][1]))
     # Fault 3: something removed the way from m1 to m2 again and again, until Vas stopped repairing it.
-    a.run("systemd-run --quiet --unit=spoil sh -c 'while true; do ip route del 10.42.1.0/24; sleep 0.2; done' 2>/dev/null; true")
+    a.run("systemd-run --quiet --unit=spoil sh -c 'while true; do ip route del " + range_of(b) + "; sleep 0.2; done' 2>/dev/null; true")
     until("Vas stops repairing", lambda: "REPAIR_STOPPED" in json.dumps(vas(a, "status")), 300, 2)
     a.run("systemctl stop spoil")
     until("every fault does something", lambda: not answers(a) and not given(a, ["photos"]) and not any(opens(lab, x) for x in given(a, ["music"]).values()), 60, 2)

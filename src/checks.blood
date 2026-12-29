@@ -27,7 +27,7 @@ fn check_here(w: Wanted) -> Vec<Check> needs { std.sys.Fs, std.sys.Process } {
         let key = own_key()?
         if needed("firewall table", now, w, key).is_some() { found.push(changed("firewall-table", "", "the firewall table of Vas is missing or changed")) }
         let size = (parse_range(w.range) ?? Range { first: 0, bits: 8 }).bits
-        if !device_commands(now, BRIDGE, "bridge", "${bridge_address(w)}/$size").is_empty() { found.push(changed("bridge", "", "the bridge of Vas is missing, off or changed")) }
+        if !device_commands(now, BRIDGE, "bridge", "${bridge_address(w)}/$size").is_empty() || !has_own_route(now, w) { found.push(changed("bridge", "", "the bridge of Vas or its route is missing, off or changed")) }
         if needed("tunnel", now, w, key).is_some() { found.push(changed("tunnel", "", "the tunnel of Vas is missing, off or changed")) }
         for o in w.others {
             if !now.routes.any({ r => r.dev == TUNNEL && r.dst == o.range }) { found.push(changed("route", o.name, "the route to the pods on ${o.name} is missing")) }

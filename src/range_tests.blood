@@ -20,7 +20,7 @@ test "the owner sets a range, and it counts only with what the preview showed" {
         assert range_said("192.168.77.240", "192.168.77.250") == "done"
         assert read_shared() == Decision { epoch: 1, first: "192.168.77.240", last: "192.168.77.250" }
         // A new range keeps the other decisions.
-        decide("192.168.77.240", "192.168.77.250", false, 3)?
+        decide("192.168.77.240", "192.168.77.250", 3)?
         assert range_said("192.168.77.240", "192.168.77.245") == "done" && read_shared().limit == 3
     } }
 }

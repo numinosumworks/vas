@@ -71,7 +71,7 @@ def test():
         expect(f"the version {broken} is undone", said.get("code") == "CHANGE_TAKEN_BACK", said)
         time.sleep(3)
         expect("the version before runs", vas("status").get("version") == "0.1.0")
-    expect("the stop refuses an upgrade", vas("pause")["ok"] and vas("upgrade --file /releases/second.release").get("code") == "CHANGES_PAUSED" and vas("resume")["ok"])
+    expect("the stop refuses an upgrade", vas("pause")["ok"] and vas("upgrade --file /releases/second.release").get("code") == "CHANGES_PAUSED" and confirmed("resume").get("changed"))
     said = confirmed("upgrade --file /releases/second.release")
     expect("the upgrade", said.get("changed") and vas("status").get("version") == "0.2.0", said)
     said = confirmed("rollback")

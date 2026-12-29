@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
-from cluster import Watch, given, opens, set_range, start, state, web  # noqa: E402
+from cluster import Watch, given, opens, range_of, set_range, start, state, web  # noqa: E402
 from lab import Failed, main, say, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
@@ -55,9 +55,9 @@ def test(lab):
     lie = json.dumps({"v": 1, "shared": {"v": 1, "epoch": 99, "first": "192.168.77.1", "last": "192.168.77.250", "paused": False}})
     lab.phone(f"command -v nc && echo '{lie}' > /lab/lie")
     lab.phone(f"for m in {a.address} {b.address}; do nc -u -w 1 -p 983 $m 983 < /lab/lie; done", check=False)
-    lab.phone(f"ip route add 10.42.0.0/16 via {a.address}; nc -u -w 1 -p 983 10.42.0.1 983 < /lab/lie; ip route del 10.42.0.0/16", check=False)
+    lab.phone(f"ip route add 10.42.0.0/16 via {a.address}; nc -u -w 1 -p 983 {range_of(a).replace('.0/24', '.1')} 983 < /lab/lie; ip route del 10.42.0.0/16", check=False)
     pod = a.kubectl("get pods -l app=web -o name").split()[0]
-    for target in ("10.42.0.1", "10.42.1.1", "10.42.2.1"):
+    for target in [range_of(m).replace(".0/24", ".1") for m in lab.machines]:
         said = a.kubectl(f"exec -i {pod} -- sh -c 'cat > /tmp/lie; nc -u -w 1 -p 983 {target} 983 < /tmp/lie 2>&1'", check=False, input=lie)
         if "option" in said or "Usage" in said:
             raise Failed(f"the pod cannot send: {said}")

@@ -3,7 +3,7 @@ name: agent
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/agents.blood, src/answer.blood, src/checks.blood, src/commands.blood, src/explain.blood, src/manage.blood, src/probe.blood, src/serve.blood, src/socket.blood, src/status.blood, tests/agent.py, tools/cluster.py, tools/lab.py, .github/workflows/agent.yml]
+    paths: [src/log.blood, src/main.blood, src/homes.blood, src/agents.blood, src/answer.blood, src/checks.blood, src/commands.blood, src/explain.blood, src/manage.blood, src/probe.blood, src/serve.blood, src/socket.blood, src/status.blood, tests/agent.py, tools/cluster.py, tools/lab.py, .github/workflows/agent.yml]
 
 permissions:
   contents: read

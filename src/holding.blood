@@ -124,7 +124,7 @@ fn Keeper.promises(k: Keeper, i: u64, now: u64) -> u64 { k.books[i].got.filter({
 /// The next step for one address.
 fn Keeper.plan(k: Keeper, i: u64, v: View, now: u64) -> Act {
     let holds = k.books[i].until > now
-    if !v.server { return if holds && v.router { .AskToKeep } else { .Nothing } }
+    if !v.server { return if holds && v.router && v.wanted { .AskToKeep } else { .Nothing } }
     if !k.books[i].seen { return .Nothing }
     if k.books[i].holder == k.me {
         if !v.wanted || v.leaves { return .Release }

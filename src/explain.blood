@@ -244,6 +244,7 @@ fn follow(f: Facts, from: Point, to: Point, mut t: Trace) needs { Cluster, std.s
             let .Some(router) = router_of(p) else { fail Broken { step: "router", machine: f.me.clone(), cause: "${f.me} has no route to a router", next: [owner_step("look at the network settings of ${f.me}")] } }
             if !router_answers(p) { fail Broken { step: "router", machine: f.me.clone(), cause: "the router ${router.address} does not answer", next: [owner_step("look at the router, and at the cable of ${f.me}")] } }
             t.pass("router", f.me)
+            if to.address != "" { t.doubts.push("only the way to the router was tested, and not ${to.address} itself") }
             if probe_from(space, router.address) { t.pass("answer", "") } else if space != "" && !dropping_rules("forward").is_empty() { fail no_answer(f, router.address) } else { t.doubts.push("the router accepts no connection from here. That is normal for some routers") }
             return
         }
@@ -274,6 +275,10 @@ fn follow(f: Facts, from: Point, to: Point, mut t: Trace) needs { Cluster, std.s
             follow_to_pod(f, start, to, mut t)?
         }
         .Machine => {
+            if from.kind == .HomeNetwork {
+                t.doubts.push("Vas has no part in the way from your home network to $there itself, so nothing was tested")
+                return
+            }
             if there != start && from.kind != .HomeNetwork { cross(f, start, there, mut t)? }
             let .Some(o) = f.w.others.find({ o => o.name == there }) else { return }
             target = (parse_range(o.range) ?? Range { first: 0, bits: 8 }).at(1)

@@ -287,6 +287,11 @@ class Lab:
 
     def look(self):
         """Prints what helps to understand a failed test."""
+        pods = "k3s kubectl get pods -A -o wide; k3s kubectl get events -A --sort-by=.lastTimestamp | tail -30; for p in $(k3s kubectl get pods -o name | head -8); do echo \"== $p\"; k3s kubectl describe $p | grep -A8 'State:'; k3s kubectl logs --previous --tail=5 $p; done"
+        try:
+            print(f"--- pods\n{self.machines[0].run(pods, check=False, timeout=60)}", flush=True)
+        except Exception as e:
+            print(f"--- pods: {e}", flush=True)
         for m in self.machines:
             for command in ["ip addr", "ip route", "nft list tables", "wg show", "tail -n +1 /run/vas/*.json", "systemctl --failed --no-pager", "journalctl --no-pager -n 60 -u vas", "journalctl --no-pager -u 'k3s*' | grep -v 'network not ready' | tail -40"]:
                 try:

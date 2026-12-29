@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
-from cluster import accept, config, install, token_of, turn_on, waiting  # noqa: E402
+from cluster import accept, config, install, range_of, token_of, turn_on, waiting  # noqa: E402
 from lab import Failed, main, say, until  # noqa: E402
 
 PROGRAM = sys.argv[1]
@@ -23,9 +23,11 @@ def test(lab):
     def connect(m, text, mode="0600"):
         m.write("/root/access", text, mode)
         said = m.run("vas connect --config /root/access", check=False)
+        if json.loads(said).get("confirm"):
+            said += m.run(f"vas connect --config /root/access --confirm {json.loads(said)['confirm']}", check=False)
         if token in said:
             raise Failed("the token is in the answer")
-        return json.loads(said)
+        return json.loads(said.strip().splitlines()[-1])
     for what, text, mode in [("runs a program", config(data, token=token, exec={"command": "/usr/bin/touch", "args": ["/root/ran"], "apiVersion": "client.authentication.k8s.io/v1"}), "0600"),
                              ("has a password", config(data, username="a", password="b"), "0600"), ("others can read", config(data, token=token), "0644")]:
         if connect(a, text, mode)["ok"] or a.run("ls /root/ran /var/lib/vas/cluster.json 2>/dev/null", check=False).strip():
@@ -96,7 +98,7 @@ def test(lab):
     say("PASS a pod starts and is reachable while the service of Vas is stopped")
     b.run("systemctl start vas")
 
-    for what, spoil in [("a route", "ip route del 10.42.0.0/24"), ("the bridge", "ip link del vas0"), ("the firewall table", "nft delete table ip vas"), ("the tunnel", "ip link del vas-wg")]:
+    for what, spoil in [("the route to another machine", f"ip route del {range_of(a)}"), ("the route to the own pods", f"ip route del {range_of(b)}"), ("the bridge", "ip link del vas0"), ("the firewall table", "nft delete table ip vas"), ("the tunnel", "ip link del vas-wg")]:
         before = time.monotonic()
         b.run(spoil)
         until(f"{what} is there again", lambda: not all_ways(address), 90, 2)

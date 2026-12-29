@@ -70,6 +70,11 @@ def state(m, name="state"):
     return json.loads(m.run(f"cat /run/vas/{name}.json", check=False) or "{}")
 
 
+def range_of(m):
+    """The addresses for pods on this machine. The cluster chooses them, and not in the order of the names."""
+    return json.loads(m.run("cat /var/lib/vas/wanted.json"))["range"]
+
+
 def waiting(m):
     return {f["machine"] for f in state(m).get("faults", []) if f["code"] == "MACHINE_NOT_ACCEPTED"}
 
@@ -85,7 +90,8 @@ def start(lab, program, **options):
     data = install(lab, program, **options)
     for m in lab.machines:
         m.write("/root/access", config(data, token=token_of(data)), "0600")
-        m.run("vas connect --config /root/access && rm /root/access")
+        seen = json.loads(m.run("vas connect --config /root/access"))
+        m.run(f"vas connect --config /root/access --confirm {seen['confirm']} && rm /root/access")
         turn_on(m)
     names = {m.name for m in lab.machines}
     until("each machine waits for the owner", lambda: all(waiting(m) == names - {m.name} for m in lab.machines), 120, 2)

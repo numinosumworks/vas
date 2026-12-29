@@ -49,13 +49,15 @@ fn change_to(w: Wanted, me: str) -> Vec<str> needs { Cluster, std.sys.Fs, std.sy
     let taken = std.json.decode<Taken>(std.sys.Fs.read_text(TAKEN) ?? "") ?? Taken { text: "", time: 0 }
     if taken.text == text && now_seconds() - taken.time < DAY { fail Refused { code: "CHANGE_TAKEN_BACK", cause: "this change broke a connection and was undone. Vas does not try it again by itself" } }
     if !take_lease("/run/vas", "vas-change", me, CHANGE_SECONDS)? { fail not_ready("another machine changes its network now") }
+    let start = now_seconds()
     let done = try apply(w, false)
     // The lease ends by itself when the cluster does not answer now.
     give_lease("vas-change", me) ?? ()
     let changed = match done {
         .Ok(kinds) => kinds,
         .Err(Refused { code, cause }) => {
-            if code == "CHANGE_TAKEN_BACK" { write_private(TAKEN, std.json.encode(Taken { text, time: now_seconds() }))? }
+            // Another failure, such as a machine that was away, can be over in a minute.
+            if code == "CHANGE_TAKEN_BACK" && read_history().any({ e => e.cut && e.time >= start }) { write_private(TAKEN, std.json.encode(Taken { text, time: now_seconds() }))? }
             fail Refused { code, cause }
         }
     }
@@ -82,6 +84,10 @@ fn one_round() -> State needs { Cluster, std.sys.Fs, std.sys.Process, std.sys.Cl
         let before: Vec<Other> = if saved is .Some(w) { w.others.clone() } else { [] }
         let found = machines_from(ClusterSays { me: me.clone(), nodes: nodes.clone(), keys: keys.clone() }, accepted, before)?
         for f in found.faults { state.faults.push(f.clone()) }
+        if read_shared().paused {
+            for o in found.wanted.others { if !before.any({ x => x.name == o.name }) { state.faults.push(Fault { code: "CHANGES_PAUSED", machine: o.name.clone(), cause: "it becomes a part of the tunnel only after the emergency stop" }) } }
+            found.wanted.others = found.wanted.others.filter { o => before.any({ x => x.name == o.name }) }
+        }
         if saved != .Some(found.wanted.clone()) {
             for kind in change_to(found.wanted, me)? { state.changed.push(kind.clone()) }
         }

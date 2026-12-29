@@ -4,7 +4,8 @@ namespace vas
 const WANTED: str = "/var/lib/vas/wanted.json"
 /// This file says that the devices with the names of Vas are its own.
 const MADE: str = "/var/lib/vas/made"
-const CHANGING: str = "/run/vas/changing"
+/// Locks are in the folder that only root can open. Anybody who can open a lock file can also hold it.
+const CHANGING: str = "/var/lib/vas/changing"
 
 /// The rules that Vas asked for, and what `nft` made of them. `nft` writes rules in its own way, so
 /// the text alone does not show whether somebody changed them.

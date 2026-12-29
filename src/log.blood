@@ -32,6 +32,9 @@ struct Logged {
     /// What the preview showed.
     @std.Json(omit_empty)
     lines: Vec<str> = [],
+    /// The value that the owner or the agent confirmed.
+    @std.Json(omit_empty)
+    confirm: str = "",
     @std.Json(omit_empty)
     result: str = "",
 }

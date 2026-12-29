@@ -54,7 +54,7 @@ def signed(lab, a):
 def connects(a):
     before = json.loads(a.run("cat /var/lib/vas/cluster.json"))
     a.run("rm /var/lib/vas/cluster.json")
-    if not said(a, "vas connect").get("changed") or json.loads(a.run("cat /var/lib/vas/cluster.json"))["token"] != before["token"]:
+    if not confirmed(a, "vas connect").get("changed") or json.loads(a.run("cat /var/lib/vas/cluster.json"))["token"] != before["token"]:
         raise Failed("connect did not find k3s by itself")
     until("Vas reaches the cluster again", lambda: said(a, "vas doctor")["healthy"], 60, 2)
     say("PASS connect finds k3s by itself")
@@ -88,7 +88,7 @@ def backup(lab, a):
     text = a.run(f"cat {place}/*")
     if any(s in text for s in secrets) or a.run(f"stat -c %a {place}").strip() != "700":
         raise Failed("the backup holds a secret, or others can read it")
-    if not set_range(a, "192.168.77.242", "192.168.77.243")["ok"] or not said(a, "vas limit 77").get("changed"):
+    if not set_range(a, "192.168.77.242", "192.168.77.243")["ok"] or not confirmed(a, "vas limit 77").get("changed"):
         raise Failed("the range or the limit cannot be changed")
     until("every machine knows the new range", lambda: all(state(m, "homes").get("last") == "192.168.77.243" for m in lab.machines), 30)
     seen = confirmed(a, f"vas restore {place}")

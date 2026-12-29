@@ -25,7 +25,7 @@ fn backup_decisions(folder: str) -> str needs { std.sys.Fs, std.sys.Process, std
     let saved = Backup { v: 1, version: VERSION, time, decision: read_shared(), accepted: read_accepted() ?? Accepted { v: 1, me: "", cluster: "" } }
     write_private("$place/$BACKUP_FILE", std.json.encode(saved))?
     if there("$DATA/changes.log") { let _ = run("cp", ["$DATA/changes.log", place.clone()])? }
-    log_system(effects, "done")?
+    log_system(effects, "done", "")?
     done_answer(effects, ["The key of this machine and the access to the cluster are not in it, because they are secret. A new machine gets new ones"], [])
 }
 
@@ -70,9 +70,9 @@ fn restore_decisions(place: str, confirm: str) -> str needs { std.sys.Fs, std.sy
     let effects = Effects { action: RESTORE, target: place.clone(), lines }
     let warnings: Vec<str> = ["The range and the limit count for all machines. The accepted machines count only here", "A machine that was installed again has a new key. It then waits until you run sudo vas accept"]
     if unless_confirmed(effects, warnings, "$RESTORE ${shell_word(place)}", confirm) is .Some(preview) { return preview }
-    with_log(effects) { => try {
+    with_log(effects, confirm) { => try {
         if after != had { write_private(ACCEPTED, std.json.encode(after))? }
-        if d.first != now.first || d.last != now.last || d.limit != now.limit { decide(d.first, d.last, now.paused, d.limit)? }
+        if d.first != now.first || d.last != now.last || d.limit != now.limit { decide(d.first, d.last, d.limit)? }
     } }?
     done_answer(effects, warnings, [read_step("status")])
 }
