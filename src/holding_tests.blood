@@ -1,15 +1,6 @@
 namespace vas
 
-// Who may hold a home address, see docs/adr/0007-promises-between-machines.md. The model
-// below checks these rules on every order of events. They move to the program in step 5.
-
-/// A holder that cannot renew its lease keeps the address only with the promises of more than half
-/// of the machines, its own included.
-fn enough_to_keep(promises: u64, machines: u64) -> bool { promises * 2 > machines }
-
-/// A machine that takes over needs the promises of at least half, its own included. Together with
-/// the rule above, one machine would always have to promise the address to both.
-fn enough_to_take(promises: u64, machines: u64) -> bool { promises > 0 && promises * 2 >= machines }
+// The rules of docs/adr/0007-promises-between-machines.md as a model, on every order of events.
 
 /// Whether a machine can promise an address to `asks`. `to` is who has its promise now, and `left`
 /// how long that promise still lasts.
@@ -35,11 +26,11 @@ struct Homes {
 }
 
 @derive(Copy)
-enum Event { Time, Renew { i: u64 }, RenewUnheard { i: u64 }, Promise { v: u64, i: u64 }, Keep { i: u64 }, Take { i: u64 }, TakeUnheard { i: u64 }, Crash { i: u64 } }
+enum Event { Time, Renew { i: u64 }, RenewUnheard { i: u64 }, Promise { v: u64, i: u64 }, Keep { i: u64 }, Take { i: u64 }, TakeUnheard { i: u64 }, Crash { i: u64 }, GiveBack { i: u64 } }
 
 /// Mistakes that the model must notice.
 @derive(Copy, std.Eq)
-enum Mistake { None, TakeWithoutPromises, KeepWithHalf, KeepAfterLettingGo, ForgetPromises, ShortPromises, ShortWait }
+enum Mistake { None, TakeWithoutPromises, KeepWithHalf, KeepAfterLettingGo, ForgetPromises, ShortPromises, ShortWait, GiveBackFirst, GiveWayAsHolder }
 
 @derive(Copy)
 struct Rules { machines: u64, mistake: Mistake = .None, hold: u8 = 2u8, wait: u8 = 3u8 }
@@ -64,7 +55,7 @@ impl verify.Model<Homes, Event> for Rules {
     fn actions(m: Rules, _s: Homes, mut out: Vec<Event>) {
         out.push(.Time)
         for i in 0..m.machines {
-            for e in [Event.Renew { i }, .RenewUnheard { i }, .Keep { i }, .Take { i }, .TakeUnheard { i }, .Crash { i }] { out.push(e) }
+            for e in [Event.Renew { i }, .RenewUnheard { i }, .Keep { i }, .Take { i }, .TakeUnheard { i }, .Crash { i }, .GiveBack { i }] { out.push(e) }
             for v in 0..m.machines { out.push(.Promise { v, i }) }
         }
     }
@@ -91,7 +82,10 @@ impl verify.Model<Homes, Event> for Rules {
                 n = m.written(s, i)
             }
             .Promise { v, i } => {
-                if !may_promise(s.to[v].to_u64(), s.left[v].to_u64(), i) { return .None }
+                // A machine that does not hold the address can take back its promise to itself.
+                let gives_way = s.to[v] == v.to_u8() && (s.holds[v] == 0 || m.mistake == .GiveWayAsHolder)
+                if !gives_way && !may_promise(s.to[v].to_u64(), s.left[v].to_u64(), i) { return .None }
+                if gives_way && i != v { n.got[v * 3 + v] = 0 }
                 n.to[v] = i.to_u8()
                 n.left[v] = if m.mistake == .ShortPromises { 1u8 } else { m.wait }
                 n.got[i * 3 + v] = m.hold
@@ -114,6 +108,13 @@ impl verify.Model<Homes, Event> for Rules {
                 if m.mistake != .TakeWithoutPromises && !enough_to_take(m.got(s, i), m.machines) { return .None }
                 n = m.written(s, i)
                 if a is .Take { .. } { n.holds[i] = m.hold }
+            }
+            // It stops to answer first, and then writes that the lease is free.
+            .GiveBack { i } => {
+                if s.lease != i.to_u8() { return .None }
+                n.lease = NOBODY
+                n.waits = [0, 0, 0]
+                n.holds[i] = if m.mistake == .GiveBackFirst { s.holds[i] } else { 0u8 }
             }
             .Crash { i } => {
                 n.holds[i] = 0
@@ -141,9 +142,223 @@ test "two machines never hold one address, in every order of events, with two ma
 test "two machines never hold one address, in every order of events, with three machines" { walk(Rules { machines: 3 }).assert_proved() }
 
 test "the model notices each mistake" {
-    for mistake in [Mistake.TakeWithoutPromises, .KeepWithHalf, .KeepAfterLettingGo, .ShortPromises, .ShortWait] {
+    for mistake in [Mistake.TakeWithoutPromises, .KeepWithHalf, .KeepAfterLettingGo, .ShortPromises, .ShortWait, .GiveBackFirst, .GiveWayAsHolder] {
         walk(Rules { machines: 2, mistake }).assert_violated()
     }
     // With two machines, the one that forgets is the one that takes over, and it waits after a restart anyway.
     walk(Rules { machines: 3, mistake: .ForgetPromises }).assert_violated()
+}
+
+// Several machines that run src/holding.blood, each with its own clock.
+
+struct Message { at: u64, from: u64, to: u64, address: str, keep: bool, sent: u64, is_answer: bool }
+
+struct World {
+    now: u64 = 0,
+    keepers: Vec<Keeper>,
+    /// What each clock shows more than the time of the world.
+    ahead: Vec<u64>,
+    alive: Vec<bool>,
+    /// Whether the control server answers this machine, as it saw the last time.
+    server: Vec<bool>,
+    /// Ways that are cut: `a * 10 + b`. The control server is 9 and the router is 8.
+    cuts: Vec<u64> = [],
+    version: u64 = 1,
+    holder: str = "",
+    mail: Vec<Message> = [],
+    /// How often two machines answered at the same moment.
+    doubles: u64 = 0,
+}
+
+const HOME: str = "192.168.77.240"
+
+fn world(n: u64) -> World {
+    let w = World { keepers: [], ahead: [], alive: [], server: [] }
+    for i in 0..n {
+        let ahead = (i * 7 + 1) * 1000 * A_SECOND
+        w.keepers.push(keeper("m$i", ahead))
+        w.keepers[i].machines = n
+        w.ahead.push(ahead)
+        w.alive.push(true)
+        w.server.push(true)
+    }
+    w
+}
+
+fn World.is_cut(w: World, a: u64, b: u64) -> bool { w.cuts.contains(a * 10 + b) || w.cuts.contains(b * 10 + a) }
+
+fn World.holders(w: World) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..w.keepers.len() { if w.alive[i] { for b in w.keepers[i].books { if b.until > w.now + w.ahead[i] { found.push(i) } } } }
+    found
+}
+
+/// One round of one machine, as the service does it.
+fn World.round(mut w: World, i: u64, mut r: std.rand.Rng, wanted: bool) {
+    let now = w.now + w.ahead[i]
+    w.server[i] = !w.is_cut(i, 9)
+    let at = w.keepers[i].place(HOME)
+    if w.server[i] { w.keepers[i].saw(HOME, "${w.version}", w.holder, now) }
+    let view = View { wanted, fits: true, turn: i, server: w.server[i], router: !w.is_cut(i, 8) }
+    if !view.server && view.router { w.keepers[i].extend(at, now) }
+    let step = w.keepers[i].plan(at, view, now)
+    // An answer of the control server can get lost, also when it did what was asked.
+    let is_heard = r.below(20) != 0
+    match step {
+        .Renew | .Take => {
+            w.version += 1
+            w.holder = "m$i"
+            if is_heard { w.keepers[i].wrote(at, now) }
+        }
+        .Release => {
+            w.keepers[i].let_go(at)
+            w.version += 1
+            w.holder = ""
+        }
+        .LetGo => w.keepers[i].let_go(at),
+        .AskToKeep | .AskToTake => {
+            let keep = step == .AskToKeep
+            // Without its own promise it asks nobody.
+            if !w.keepers[i].promise("m$i", HOME, keep, w.server[i], now) { return }
+            w.keepers[i].receive("m$i", HOME, now, now)
+            for to in 0..w.keepers.len() {
+                if to != i && r.below(10) != 0 { w.mail.push(Message { at: w.now + r.below(4) * A_SECOND, from: i, to, address: HOME, keep, sent: now, is_answer: false }) }
+            }
+        }
+        .Nothing => {}
+    }
+}
+
+/// Brings the messages that are due. A cut way loses them.
+fn World.deliver(mut w: World, mut r: std.rand.Rng) {
+    let mail = std.mem.take(mut w.mail)
+    for m in mail {
+        if m.at > w.now {
+            w.mail.push(m.clone())
+            continue
+        }
+        if !w.alive[m.to] || w.is_cut(m.from, m.to) { continue }
+        let now = w.now + w.ahead[m.to]
+        if m.is_answer {
+            w.keepers[m.to].receive("m${m.from}", m.address, m.sent, now)
+        } else if w.keepers[m.to].promise("m${m.from}", m.address, m.keep, w.server[m.to], now) {
+            w.mail.push(Message { at: w.now + r.below(4) * A_SECOND, from: m.to, to: m.from, address: m.address.clone(), keep: m.keep, sent: m.sent, is_answer: true })
+        }
+    }
+}
+
+/// Half a second. Machines do not work at the same moment, and some rounds take longer.
+fn World.pass(mut w: World, mut r: std.rand.Rng, wanted: bool) {
+    w.now += A_SECOND / 2
+    w.deliver(mut r)
+    for i in 0..w.keepers.len() { if w.alive[i] && r.below(3) != 0 { w.round(i, mut r, wanted) } }
+    if w.holders().len() > 1 { w.doubles += 1 }
+}
+
+fn World.pass_seconds(mut w: World, mut r: std.rand.Rng, seconds: u64) { for _ in 0..seconds * 2 { w.pass(mut r, true) } }
+
+fn World.restart(mut w: World, i: u64) {
+    let machines = w.keepers[i].machines
+    w.alive[i] = true
+    w.keepers[i] = keeper("m$i", w.now + w.ahead[i])
+    w.keepers[i].machines = machines
+}
+
+test "machines that fail in any way never answer for one address together" {
+    let held: u64 = 0
+    for seed in 1..=60u64 {
+        let r = std.rand.seeded(seed)
+        let n = 2 + seed % 4
+        let w = world(n)
+        let wanted = true
+        for _ in 0..1200 {
+            if r.below(25) == 0 {
+                let i = r.below(n)
+                match r.below(6) {
+                    0 => w.alive[i] = false,
+                    1 => w.restart(i),
+                    2 | 3 => {
+                        let other = [r.below(n), 8, 9][r.below(3)]
+                        w.cuts.push(i * 10 + other)
+                    }
+                    4 => w.cuts = [],
+                    _ => wanted = r.below(4) != 0,
+                }
+            }
+            w.pass(mut r, wanted)
+            if !w.holders().is_empty() { held += 1 }
+        }
+        assert w.doubles == 0
+    }
+    // A test in which nobody ever answers would show nothing.
+    assert held > 20_000
+}
+
+test "another machine answers within 30 seconds after the holder lost its power" {
+    for seed in 1..=40u64 {
+        let r = std.rand.seeded(seed)
+        let w = world(2 + seed % 3)
+        w.pass_seconds(mut r, 60)
+        assert w.holders().len() == 1
+        w.alive[w.holders()[0]] = false
+        w.pass_seconds(mut r, 28)
+        assert w.holders().len() == 1
+    }
+}
+
+test "without the control server the same machine keeps the address, also for hours" {
+    for seed in 1..=10u64 {
+        let r = std.rand.seeded(seed)
+        let w = world(2 + seed % 3)
+        w.pass_seconds(mut r, 60)
+        let holder = w.holders()[0]
+        for i in 0..w.keepers.len() { w.cuts.push(i * 10 + 9) }
+        for _ in 0..1200 {
+            w.pass_seconds(mut r, 5)
+            assert w.holders() == [holder]
+        }
+    }
+}
+
+test "the machine that is cut off lets go, and one that reaches the control server takes over" {
+    for seed in 1..=20u64 {
+        let r = std.rand.seeded(seed)
+        let w = world(3)
+        w.pass_seconds(mut r, 60)
+        let holder = w.holders()[0]
+        w.cuts = [holder * 10 + 9]
+        w.pass_seconds(mut r, 30)
+        assert w.holders().len() == 1 && w.holders()[0] != holder
+    }
+}
+
+test "an address that is given back moves without waiting for the end of the lease" {
+    let r = std.rand.seeded(3)
+    let w = world(3)
+    w.pass_seconds(mut r, 60)
+    for _ in 0..8 { w.pass(mut r, false) }
+    assert w.holders().is_empty() && w.holder == ""
+    w.pass_seconds(mut r, 14)
+    assert w.holders().len() == 1
+}
+
+test "after a start a machine promises nothing for as long as a promise lasts" {
+    let k = keeper("m1", 100 * A_SECOND)
+    assert !k.promise("m2", HOME, false, true, 114 * A_SECOND)
+    assert k.promise("m2", HOME, false, true, 115 * A_SECOND)
+    // Now m2 has the promise, so m3 gets none until it ends.
+    assert !k.promise("m3", HOME, false, true, 129 * A_SECOND) && k.promise("m2", HOME, false, true, 129 * A_SECOND)
+    assert k.promise("m3", HOME, false, true, 144 * A_SECOND)
+}
+
+test "a machine that reaches the control server gives no promise to keep" {
+    let k = keeper("m1", 0)
+    assert !k.promise("m2", HOME, true, true, 20 * A_SECOND) && k.promise("m2", HOME, true, false, 20 * A_SECOND)
+}
+
+test "an answer to something that was not asked yet does not count" {
+    let k = keeper("m1", 0)
+    k.receive("m2", HOME, 50 * A_SECOND, 20 * A_SECOND)
+    k.receive("m3", HOME, 5 * A_SECOND, 20 * A_SECOND)
+    assert k.promises(0, 20 * A_SECOND) == 0
 }

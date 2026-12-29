@@ -1,0 +1,156 @@
+namespace vas
+
+// Who may hold a home address, see docs/adr/0007-promises-between-machines.md. src/holding_tests.blood
+// checks the rules on every order of events, and this code with many machines that fail.
+
+const A_SECOND: u64 = 1_000_000_000
+/// How long the others leave a lease or a promise alone, by their own clock.
+const WAIT: u64 = 15_000_000_000
+/// How long a machine uses its lease or a promise, from before it asked. The difference covers clocks
+/// that do not run equally fast, and the time that Linux needs to remove an address.
+const HOLD: u64 = 13_000_000_000
+const RENEW: u64 = 5_000_000_000
+/// The time between two machines that want the same address.
+const TURN: u64 = 3_000_000_000
+
+/// A holder that cannot renew its lease keeps the address only with the promises of more than half
+/// of the machines, its own included.
+fn enough_to_keep(promises: u64, machines: u64) -> bool { promises * 2 > machines }
+
+/// A machine that takes over needs the promises of at least half, its own included. Together with
+/// the rule above, one machine would always have to promise the address to both.
+fn enough_to_take(promises: u64, machines: u64) -> bool { promises > 0 && promises * 2 >= machines }
+
+/// A promise of another machine, and how long this machine can use it.
+struct Got { from: str, until: u64 }
+
+/// What this machine knows about one address.
+struct Book {
+    address: str,
+    /// The lease as the cluster last showed it, and since when it is like this.
+    version: str = "",
+    holder: str = "",
+    seen: bool = false,
+    since: u64 = 0,
+    /// Until when this machine answers for the address, and when it last renewed the lease.
+    until: u64 = 0,
+    renewed: u64 = 0,
+    /// Who has the promise of this machine.
+    to: str = "",
+    to_until: u64 = 0,
+    got: Vec<Got> = [],
+}
+
+struct Keeper {
+    me: str,
+    /// After a start this machine does not know what it promised, so it promises nothing until then.
+    quiet_until: u64,
+    /// How many machines there are, also those that do not answer.
+    machines: u64 = 1,
+    books: Vec<Book> = [],
+}
+
+/// What is true for one address now.
+struct View {
+    /// A service has this address.
+    wanted: bool,
+    /// This machine can hold it.
+    fits: bool,
+    /// Another machine should have it.
+    leaves: bool = false,
+    /// The place of this machine in the order of taking over.
+    turn: u64 = 0,
+    /// The control server answers this machine.
+    server: bool,
+    /// The router answers this machine.
+    router: bool = false,
+}
+
+@derive(Copy, std.Eq, std.Show)
+enum Step { Nothing, Renew, Release, LetGo, AskToKeep, AskToTake, Take }
+
+fn keeper(me: str, now: u64) -> Keeper { Keeper { me: me.clone(), quiet_until: now + WAIT } }
+
+fn Keeper.place(mut k: Keeper, address: str) -> u64 {
+    for i in 0..k.books.len() { if k.books[i].address == address { return i } }
+    k.books.push(Book { address: address.clone() })
+    k.books.len() - 1
+}
+
+/// The cluster showed the lease of an address. An empty version means that there is no lease.
+fn Keeper.saw(mut k: Keeper, address: str, version: str, holder: str, now: u64) {
+    let i = k.place(address)
+    if !k.books[i].seen || k.books[i].version != version { k.books[i].since = now }
+    k.books[i].seen = true
+    k.books[i].version = version.clone()
+    k.books[i].holder = holder.clone()
+}
+
+/// Whether this machine promises the address to `from`. `server` says that the control server answers.
+fn Keeper.promise(mut k: Keeper, from: str, address: str, to_keep: bool, server: bool, now: u64) -> bool {
+    // Whoever reaches the control server can take over, so the other one must let go.
+    if now < k.quiet_until || to_keep && server { return false }
+    let i = k.place(address)
+    if k.books[i].until > now && from != k.me { return false }
+    if k.books[i].to_until > now && k.books[i].to != from {
+        // A machine that does not hold the address can take back what it promised itself, because only
+        // it knows about that. Without this, two machines could wait for each other for ever.
+        let gives_way = k.books[i].to == k.me && (to_keep || from < k.me)
+        if !gives_way { return false }
+        k.books[i].got = k.books[i].got.filter { g => g.from != k.me }
+    }
+    k.books[i].to = from.clone()
+    k.books[i].to_until = now + WAIT
+    true
+}
+
+/// Another machine promised the address, as an answer to what was asked at `sent`.
+fn Keeper.receive(mut k: Keeper, from: str, address: str, sent: u64, now: u64) {
+    if sent > now { return }
+    let i = k.place(address)
+    let until = sent + HOLD
+    for g in k.books[i].got { if g.from == from && g.until > until { until = g.until } }
+    k.books[i].got = k.books[i].got.filter { g => g.from != from && g.until > now }
+    if until > now { k.books[i].got.push(Got { from: from.clone(), until }) }
+}
+
+fn Keeper.promises(k: Keeper, i: u64, now: u64) -> u64 { k.books[i].got.filter({ g => g.until > now }).len() }
+
+/// The next step for one address.
+fn Keeper.plan(k: Keeper, i: u64, v: View, now: u64) -> Step {
+    let holds = k.books[i].until > now
+    if !v.server { return if holds && v.router { .AskToKeep } else { .Nothing } }
+    if !k.books[i].seen { return .Nothing }
+    if k.books[i].holder == k.me {
+        if !v.wanted || v.leaves { return .Release }
+        return if !holds || now >= k.books[i].renewed + RENEW { .Renew } else { .Nothing }
+    }
+    if holds { return .LetGo }
+    if !v.wanted || !v.fits { return .Nothing }
+    // A lease without a holder was given back. One that is not there at all can have been removed by
+    // somebody while its holder still answers.
+    let is_free = k.books[i].holder == "" && k.books[i].version != ""
+    if now < k.books[i].since + (if is_free { 0 } else { WAIT }) + v.turn * TURN { return .Nothing }
+    if enough_to_take(k.promises(i, now), k.machines) { .Take } else { .AskToTake }
+}
+
+/// This machine wrote its name in the lease. `sent` is from before it asked.
+fn Keeper.wrote(mut k: Keeper, i: u64, sent: u64) {
+    k.books[i].holder = k.me.clone()
+    k.books[i].renewed = sent
+    k.books[i].until = sent + HOLD
+}
+
+/// Keeps an address with promises. Only a machine that still holds it can do this.
+fn Keeper.extend(mut k: Keeper, i: u64, now: u64) {
+    if k.books[i].until <= now { return }
+    let ends = k.books[i].got.filter({ g => g.until > now }).map { g => g.until }
+    if !enough_to_keep(ends.len(), k.machines) { return }
+    // As long as the shortest promise that is needed.
+    ends.sort()
+    let until = ends[ends.len() - (k.machines / 2 + 1)]
+    if until > k.books[i].until { k.books[i].until = until }
+}
+
+/// This machine does not answer for the address any more.
+fn Keeper.let_go(mut k: Keeper, i: u64) { k.books[i].until = 0 }
