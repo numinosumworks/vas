@@ -15,7 +15,7 @@ Measured on 2026-12-30 with [`tests/benchmark.py`](../tests/benchmark.py) in [ru
 | Cilium 1.20.6 | yes | 57% | 402 and 270 MB |
 
 - **Speed is a comparison, not a number of Mbit/s.** GitHub's computers are not equally fast. So each network ran between two measurements of Flannel with WireGuard on the same machines.
-- **WireGuard's choice of processor matters a lot.** It ties each connection to one processor, and with two processors this alone changes the speed by up to a third. Every encrypted network was measured with all four combinations, and the table compares the means.
+- **WireGuard's choice of processor matters a lot.** It ties each connection to one processor, and with two processors this alone changed the speed of one network by a quarter to almost a half. Every encrypted network was measured with all four combinations, and the table compares the means.
 - **Do not read the order as exact.** There is one run with this method, and small differences can be chance.
 - **The delay did not separate Vas, Calico and Flannel.** It was between 0.33 and 0.50 ms for all three, and Flannel alone changed by 0.09 ms within one job. Cilium had 0.78 ms, and Flannel 0.50 ms on the same machines.
 - **Flannel's memory is missing** because Flannel runs inside k3s.
