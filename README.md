@@ -72,6 +72,7 @@ To let an agent look after it, add its user to the group: `sudo usermod --append
 |---|---|
 | [Design](docs/design.md) | What Vas does, how it works and when it is done |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
+| [Comparison](docs/benchmark.md) | Speed, memory and power cuts, next to other tools |
 | [Tools](docs/tools.md) and [error codes](docs/errors.md) | Every command, and what each code means |
 | [Operator skill](skills/vas-operator/SKILL.md) and [developer skill](skills/vas-developer/SKILL.md) | Instructions for agents that run or change Vas |
 | [Fresh-agent test](evals/fresh-agent.md) | How an agent that knows nothing about Vas is tested |

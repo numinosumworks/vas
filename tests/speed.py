@@ -14,8 +14,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
 from cluster import start, web  # noqa: E402
 from lab import Failed, main, say, sh, until  # noqa: E402
 
-PROGRAM = sys.argv[1]
 MB = 1_000_000
+
+
+def inside(m):
+    """The start of a command that runs in the network of the pod on this machine."""
+    pid = m.run("k3s crictl inspect -o go-template --template '{{.info.pid}}' $(k3s crictl ps -q --name '^c$' | head -1)").strip()
+    return f"nsenter -t {pid} -n"
 
 
 def measure(lab, name):
@@ -25,10 +30,6 @@ def measure(lab, name):
     until("the pods run", lambda: a.get("daemonset web")["status"].get("numberReady") == 2, 180, 2)
     address = {p["spec"]["nodeName"]: p["status"]["podIP"] for p in a.get("pods -l app=web")["items"]}
 
-    def inside(m):
-        """The start of a command that runs in the network of the pod on this machine."""
-        pid = m.run("k3s crictl inspect -o go-template --template '{{.info.pid}}' $(k3s crictl ps -q --name '^c$' | head -1)").strip()
-        return f"nsenter -t {pid} -n"
     b.run(f"systemd-run --quiet --collect --unit=speed {inside(b)} iperf3 -s")
     until("iperf3 listens", lambda: "5201" in b.run(f"{inside(b)} ss -Hltn"), 20)
     found = []
@@ -42,13 +43,15 @@ def measure(lab, name):
 
 
 def other_processors(lab, name, device):
-    """Only shown, and not part of the result. WireGuard works for each peer on one processor, by a
+    """Only shown here, and not part of the result. WireGuard works for each peer on one processor, by a
     number that counts up when a peer is made. This makes the peers again, for each combination."""
+    found = []
     for machines in (lab.machines, lab.machines[:1], lab.machines):
         for m in machines:
             m.run(f"umask 077; wg showconf {device} > /run/speed.conf; for p in $(wg show {device} peers); do wg set {device} peer $p remove; done; wg addconf {device} /run/speed.conf; rm /run/speed.conf")
         time.sleep(3)
-        measure(lab, f"{name}, peers made again on {len(machines)} machines")
+        found.append(measure(lab, f"{name}, peers made again on {len(machines)} machines"))
+    return found
 
 
 def clean(lab):
@@ -69,12 +72,13 @@ def flannel(lab):
 
 
 def test(lab):
+    program = sys.argv[1]
     first = flannel(lab)
     clean(lab)
-    start(lab, PROGRAM)
+    start(lab, program)
     vas = measure(lab, "Vas")
     other_processors(lab, "Vas", "vas-wg")
-    size = os.path.getsize(PROGRAM)
+    size = os.path.getsize(program)
     memory = {}
     for m in lab.machines:
         lines = dict(x.split(":", 1) for x in m.run("cat /proc/$(systemctl show -P MainPID vas)/status").splitlines())
@@ -92,4 +96,5 @@ def test(lab):
     say("PASS speed, size and memory")
 
 
-main(test, count=2, memory=4096)
+if __name__ == "__main__":
+    main(test, count=2, memory=4096)
