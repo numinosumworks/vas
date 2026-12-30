@@ -10,7 +10,7 @@
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: not released yet.** The first version is written and is tested on throwaway machines. The [progress file](docs/plans/progress.md) shows every result, also what does not work yet. Do not use it on a cluster that you need. It works with k3s, and with [Rubedo](https://github.com/numinosumworks/rubedo) later.
+> **Status: not released yet.** The first version is written and is tested on throwaway machines. The [progress file](docs/plans/progress.md) shows every result, also what does not work yet. Do not use it on a cluster that you need. It works with k3s.
 
 ## What it does
 
@@ -60,7 +60,7 @@ To let an agent look after it, add its user to the group: `sudo usermod --append
 
 - **For homelabs only.** It is not meant for production or for large clusters.
 - **Linux only,** using what Linux already has: bridges, routes, nftables and WireGuard. No eBPF and no BGP.
-- **Not needed on one machine.** k3s brings its own network, and Rubedo starts with the standard network plugins.
+- **Not needed on one machine.** k3s brings its own network.
 - **No rules between pods yet.** Vas does not enforce the `NetworkPolicy` rules of your cluster, and warns when they have no effect.
 - **No IPv6 yet,** and only one machine with a control server.
 - **A mistake here can cut off a server.** Vas undoes its own changes, but keep another way to reach your machines, such as a screen and keyboard, when you turn it on.
@@ -82,7 +82,7 @@ To let an agent look after it, add its user to the group: `sudo usermod --append
 
 *Vas* is Latin for vessel. A blood vessel carries blood to every part of the body, as this network carries traffic to every pod. For the alchemists, and for Carl Jung, the *vas* is also the vessel in which the change takes place.
 
-Vas is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Rubedo](https://github.com/numinosumworks/rubedo), [Sigillum](https://github.com/numinosumworks/sigillum) and [Rosarium](https://github.com/numinosumworks/rosarium). Each one works on its own.
+Vas is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Sigillum](https://github.com/numinosumworks/sigillum), [Rosarium](https://github.com/numinosumworks/rosarium), [Circulatio](https://github.com/numinosumworks/circulatio) and [Draconis](https://github.com/numinosumworks/draconis). Each one works on its own.
 
 ## Licence
 

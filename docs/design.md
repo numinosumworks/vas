@@ -17,7 +17,7 @@ Vas is written in Blood and follows the [rules for Blood projects](https://githu
 
 ## What it does
 
-The first version replaces two parts of k3s, the network Flannel and the load balancer ServiceLB. It also fits Rubedo later.
+The first version replaces two parts of k3s, the network Flannel and the load balancer ServiceLB.
 
 | In the first version | Later | Left out |
 | --- | --- | --- |
@@ -242,7 +242,7 @@ The biggest risk is that a fault takes the network of all machines down, and wit
 On 29 December 2026:
 
 - Vas may call `ip`, `nft`, `wg` and `arping`, as an exception to L1
-- Work with k3s first, instead of waiting for Rubedo
+- Work with k3s first
 - No rules between pods in the first version, with a clear warning
 - Always encrypt between machines
 

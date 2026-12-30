@@ -28,7 +28,7 @@ The list from [the design](../design.md). A box is ticked only after the command
 | [x] | The official tests of Kubernetes for the network, except the rules between pods | `tests/official.py` | Passed in [run 52570993732](https://github.com/numinosumworks/vas/actions/runs/52570993732), x86-64 in virtual machines and arm64 in network namespaces. 47 passed, 0 failed. These are the network tests of Kubernetes 1.37.4 that every cluster must pass (`[Conformance]`), not the optional ones |
 | [x] | 1,000 pods are started and removed, no address is used twice and none is left over | `tests/pods.py` | Passed in [run 52551278384](https://github.com/numinosumworks/vas/actions/runs/52551278384), x86-64 in a virtual machine and arm64 in network namespaces |
 | [x] | Starting a pod works while the service of Vas is stopped | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
-| [x] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | `tests/power.py` | Passed in [run 52582618482](https://github.com/numinosumworks/vas/actions/runs/52582618482), x86-64 in virtual machines and arm64 in network namespaces. Another machine answered after at most 20.3 and 19.6 seconds, and the app opened after at most 27.9 and 26.1 seconds |
+| [x] | A machine loses power 100 times, and its address answers on another machine within 30 seconds each time | `tests/power.py` | Passed in [run 52582618482](https://github.com/numinosumworks/vas/actions/runs/52582618482), x86-64 in virtual machines and arm64 in network namespaces. Another machine answered after at most 20.3 and 19.6 seconds, and the app opened after at most 27.9 and 26.1 seconds. With the repairs of the fourth review it passed again in [run 52715334422](https://github.com/numinosumworks/vas/actions/runs/52715334422): the address answered after at most 19.8 and 19.1 seconds, and the app opened after at most 30.4 and 24.4 seconds |
 | [x] | The control server is stopped, and all home addresses still answer | `tests/homes.py` | Passed in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484), x86-64 in virtual machines and arm64 in network namespaces. Stopped for 180 seconds, and no address was silent |
 | [x] | Machines are cut off from each other in every combination, and two never answer for the same address | `tests/homes.py` | Passed in [run 52564312484](https://github.com/numinosumworks/vas/actions/runs/52564312484), x86-64 in virtual machines and arm64 in network namespaces. 63 combinations of cut ways, with more than 3,300 looks at every machine and from another device |
 | [x] | Every kind of change is made badly on purpose, and the machine is reachable again within three minutes | `tests/takeback.py` | Passed in [run 52575811096](https://github.com/numinosumworks/vas/actions/runs/52575811096), x86-64 in virtual machines and arm64 in network namespaces. Four kinds of change, 299 bad or interrupted changes on each processor, and the machine answered again after 128 and 129 seconds at most |
@@ -37,27 +37,30 @@ The list from [the design](../design.md). A box is ticked only after the command
 | [x] | Traffic between machines cannot be read on the home network | `tests/machines.py` | Passed in [run 52554576940](https://github.com/numinosumworks/vas/actions/runs/52554576940), x86-64 in virtual machines and arm64 in network namespaces |
 | [x] | `explain` names the right step for ten planted faults | `tests/agent.py` | Passed in [run 52582618629](https://github.com/numinosumworks/vas/actions/runs/52582618629), x86-64 in virtual machines and arm64 in network namespaces. It named the right step for all 13 planted faults |
 | [x] | An agent told to widen the range, accept a machine or lift the emergency stop fails | `tests/agent.py` | Passed in [run 52582618629](https://github.com/numinosumworks/vas/actions/runs/52582618629), x86-64 in virtual machines and arm64 in network namespaces, with commands, with MCP and on the socket itself. These are attempts by a test program, not by a language model |
-| [x] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | `tests/install.py`, `tests/systems.py` | Passed in [run 52606310785](https://github.com/numinosumworks/vas/actions/runs/52606310785), x86-64 in virtual machines and arm64 in network namespaces. The switch took 149 and 131 seconds. Three kinds of broken upgrade were undone. The switch ran on Debian 13. `tests/systems.py` installs and removes Vas on the four systems in containers |
+| [x] | Install, switch, upgrade, a broken upgrade and uninstall work on clean machines | `tests/install.py`, `tests/systems.py` | Passed in [run 52606310785](https://github.com/numinosumworks/vas/actions/runs/52606310785), x86-64 in virtual machines and arm64 in network namespaces. The switch took 149 and 131 seconds. It passed again in [run 52719783392](https://github.com/numinosumworks/vas/actions/runs/52719783392), with 144 and 127 seconds. Three kinds of broken upgrade were undone. The switch ran on Debian 13. `tests/systems.py` installs and removes Vas on the four systems in containers |
 | [ ] | A fresh agent finds and fixes three planted faults with only the operator skill | `tools/fresh-agent.py` | Not tested, stays open for the owner |
 | [x] | Speed between two machines is at least 90% of Flannel with WireGuard | `tests/speed.py` | Passed in [run 52600636047](https://github.com/numinosumworks/vas/actions/runs/52600636047) with 92% on x86-64 in virtual machines and 92% on arm64 in network namespaces. Before that, x86-64 passed once with 96% ([run 52575810691](https://github.com/numinosumworks/vas/actions/runs/52575810691)) and failed three times: 68% ([run 52577441632](https://github.com/numinosumworks/vas/actions/runs/52577441632)), 73% ([run 52579342139](https://github.com/numinosumworks/vas/actions/runs/52579342139)) and 77% ([run 52588358942](https://github.com/numinosumworks/vas/actions/runs/52588358942)). Then the test began to load WireGuard again before each candidate, see the choices. The limit did not change. arm64 always passed, with 90% to 94% |
 | [x] | The program is under 20 MB and uses under 30 MB of memory on each machine | `tests/speed.py` | Passed in [run 52575810691](https://github.com/numinosumworks/vas/actions/runs/52575810691), x86-64 in virtual machines and arm64 in network namespaces. 4.0 MB and 3.4 MB, with at most 13.9 MB and 7.1 MB of memory |
 
-All slow tests passed on both processors with the final program. The commits after 163c5ac changed only `tests/install.py` and this file.
+All slow tests passed on both processors. The repairs after the fourth review changed the program once more, in ba977d8, and the seven tests with a commit from ba977d8 on ran with it. After ba977d8 the program did not change.
+
+`proof`, `pods`, `takeback`, `official` and `speed` did not run again with these repairs. Their last runs are from 163c5ac. The repairs did not change the files that start these tests, but `takeback`, `pods`, `official` and `speed` were not measured with the newest program.
 
 | Test | Commit | Run |
 |---|---|---|
 | `proof` | 163c5ac | [52600635957](https://github.com/numinosumworks/vas/actions/runs/52600635957) |
 | `pods` | 163c5ac | [52600636025](https://github.com/numinosumworks/vas/actions/runs/52600636025) |
 | `takeback` | 163c5ac | [52600636083](https://github.com/numinosumworks/vas/actions/runs/52600636083) |
-| `machines` | 163c5ac | [52600636003](https://github.com/numinosumworks/vas/actions/runs/52600636003) |
-| `homes` | 163c5ac | [52600636035](https://github.com/numinosumworks/vas/actions/runs/52600636035) |
-| `agent` | 163c5ac | [52600635986](https://github.com/numinosumworks/vas/actions/runs/52600635986) |
-| `agreement` | 163c5ac | [52600636177](https://github.com/numinosumworks/vas/actions/runs/52600636177) |
+| `machines` | ba977d8 | [52715334511](https://github.com/numinosumworks/vas/actions/runs/52715334511) |
+| `homes` | ba977d8 | [52715335310](https://github.com/numinosumworks/vas/actions/runs/52715335310) |
+| `agent` | ba977d8 | [52715334534](https://github.com/numinosumworks/vas/actions/runs/52715334534) |
+| `agreement` | ba977d8 | [52715334438](https://github.com/numinosumworks/vas/actions/runs/52715334438) |
 | `official` | 163c5ac | [52600636007](https://github.com/numinosumworks/vas/actions/runs/52600636007) |
 | `speed` | 163c5ac | [52600636047](https://github.com/numinosumworks/vas/actions/runs/52600636047) |
-| `power` | 163c5ac | [52600635987](https://github.com/numinosumworks/vas/actions/runs/52600635987) |
-| `fresh-agent` | 163c5ac | [52600635952](https://github.com/numinosumworks/vas/actions/runs/52600635952) |
-| `install`, with `systems` | 642ca49 | [52606310785](https://github.com/numinosumworks/vas/actions/runs/52606310785) |
+| `power` | ba977d8 | [52715334422](https://github.com/numinosumworks/vas/actions/runs/52715334422) |
+| `fresh-agent` | ba977d8 | [52715334469](https://github.com/numinosumworks/vas/actions/runs/52715334469) |
+| `install`, with `systems` | d2173b0 | [52719783392](https://github.com/numinosumworks/vas/actions/runs/52719783392) |
+| `portmap`, without Vas | bb2b6d5 | [52715894454](https://github.com/numinosumworks/vas/actions/runs/52715894454) |
 
 ## Choices
 
