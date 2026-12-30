@@ -121,7 +121,7 @@ The agreement came onto the main branch at 18:14 and was read completely. These 
 | `explain` ended with status 1 when something does not work | Only `doctor` does | `src/backup_tests.blood` |
 | Nobody said that Nekyia must not be stopped during `on` | The preview of `on`, the README and the operator skill say it | `tests/install.py` reads the preview |
 | No test with the real Nekyia | `tests/agreement.py` builds it from its own repository at commit 689fb7a | itself |
-| The service should have the user `vas` | It runs as root. This part cannot work, see the proposed [decision 0008](../adr/0008-the-service-runs-as-root.md) | |
+| The service should have the user `vas` | It runs as root. This part cannot work, see [decision 0008](../adr/0008-the-service-runs-as-root.md) | |
 
 `tests/agreement.py` passed on x86-64 (virtual machines) and arm64 (network namespaces) in [run 52575810869](https://github.com/numinosumworks/vas/actions/runs/52575810869), with the real Nekyia.
 
@@ -131,7 +131,7 @@ Nothing.
 
 ## Next
 
-1. Everything of the assignment is built. The points that are left belong to the owner: the name check, the real signing key, the first release, the [fresh-agent test](../../evals/fresh-agent.md), the test on own machines, the proposed decisions [0007](../adr/0007-promises-between-machines.md) and [0008](../adr/0008-the-service-runs-as-root.md), and merging.
+1. Everything of the assignment is built. The points that are left belong to the owner: the name check, the real signing key, the first release, the [fresh-agent test](../../evals/fresh-agent.md), the test on own machines, the proposed decision [0007](../adr/0007-promises-between-machines.md), and merging. The owner accepted decision [0008](../adr/0008-the-service-runs-as-root.md) on 2026-12-30.
 2. In [run 52574141037](https://github.com/numinosumworks/vas/actions/runs/52574141037) on x86-64, a pod on a machine that had lost power crashed again and again. The network of Vas on that machine was right. The reason is not known. When it fails again, the test now prints the pods and their last words.
-3. The repairs after the [third review](review-round-3.md) were not reviewed by another agent: its own eight small findings, the note about another device, `LARGE_PACKETS_LOST` after a break, the devices of pods on the way back, and the cache of `kubectl`. The three rounds of the assignment are used.
+3. The repairs after the [third review](review-round-3.md) were not reviewed by another agent: its own eight small findings, the note about another device, `LARGE_PACKETS_LOST` after a break, the devices of pods on the way back, and the cache of `kubectl`. The three rounds of the assignment are used, and the owner allowed a fourth on 2026-12-30.
 4. The speed on x86-64 depends on the processor that WireGuard chooses for a peer, on machines with two processors. In [run 52600636047](https://github.com/numinosumworks/vas/actions/runs/52600636047) Vas and Flannel began equally, and both lost speed in the same way when their peers were made again: Vas had 1468, 1189, 1303 and 1332 Mbit/s, and Flannel 1571, 1268, 1362 and 1400. That is 92% to 96% each time. Vas cannot choose this processor. On x86-64 there is one run with this equal start.
