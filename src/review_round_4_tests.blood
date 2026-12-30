@@ -1,0 +1,115 @@
+namespace vas
+
+// The fourth review, of the last repairs, by an agent that did not write the code. The findings are in
+// docs/plans/review-round-4.md. A test that fails is a finding there.
+
+test "R4 1 a stop that nobody lifted stays in whatever order the machines hear the others" {
+    // m1 was cut off and stopped. m2 has a later stop of its own, and the owner lifts only that one.
+    let of_m1 = Decision { stop: 1, paused: true, which: "m1 1" }
+    let of_m2 = Decision { stop: 2, paused: true, which: "m2 2" }
+    let lifted = Decision { stop: 3, which: "m2 2" }
+    assert merged(of_m1, lifted).paused
+    assert merged(merged(of_m1, of_m2), lifted).paused
+}
+
+test "R4 2 a stop after a new installation is not one that was lifted before it" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all(DATA)?
+        write_private(ACCEPTED, std.json.encode(owner_took([])))?
+        set_pause(true)?
+        set_pause(false)?
+        let known_to_m2 = read_shared()
+        // `uninstall` removes the decisions, and `install` and `on` begin again.
+        std.sys.Fs.remove(SHARED)?
+        set_pause(true)?
+        assert save_decision(known_to_m2)?.paused
+    }
+}
+
+/// While the first line about `resume` is saved, this machine hears of a stop on another one.
+layer SlowLog(): Log needs { std.sys.Fs } {
+    fn line(_text: str) {}
+    fn change(text: str) -> bool {
+        if text.contains("\"resume\"") && !there("/heard") {
+            std.sys.write_text("/heard", "") ?? ()
+            let _ = save_decision(Decision { stop: 7, paused: true, which: "m3 7" }) ?? Decision {}
+        }
+        true
+    }
+}
+
+test "R4 3 resume lifts only the stop of its preview" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), SlowLog() } {
+        small_cluster()?
+        let _ = ask(agent(), "pause", "", "")
+        let seen = std.json.decode<ChangeAnswer>(ask(owner(), "resume", "", ""))?
+        let _ = ask(owner(), "resume", "", seen.confirm)
+        assert there("/heard")
+        assert read_shared().paused
+    } }
+}
+
+/// A disk that is full: `cp` stops in the middle and leaves a part of the file.
+layer FullDisk(): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let is_copy = cmd.program == "cp"
+        if is_copy { std.sys.write_text(cmd.args[2], "ha")? }
+        if cmd.program == "mv" { std.sys.Fs.rename(cmd.args[1], cmd.args[2])? }
+        std.sys.Output { status: .Code { code: if is_copy { 1 } else { 0 } }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "R4 4 an installation that cannot save the earlier program leaves it whole" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, FullDisk() } {
+        for folder in [DATA, "/run/systemd/system", "/sys/module/wireguard", "/usr/local/bin", UNITS] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text(PROGRAM, "half or whole")?
+        let code = try {
+            let _ = install_service()?
+            ""
+        } catch { Refused { code, .. } => code }
+        assert code == "INSTALL_FAILED"
+        assert std.sys.Fs.read_text(PROGRAM)? == "half or whole"
+    }
+}
+
+test "R4 a change that ends well while its way back runs is undone too" {
+    provide { std.sys.MemFs() } {
+        assert late_change(true, true) == "CHANGE_TAKEN_BACK"
+        assert !there("/after") && !there("$BACKS/test.armed")
+    }
+}
+
+test "R4 only what a machine saw itself is told, also when two saw the same device" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), HomeCluster() } {
+        write_services([])?
+        let h = start_homes("192.168.77.240")?
+        let now = std.sys.Clock.now()
+        h.busy.insert(ONE_HOME.clone(), (now + BUSY, "52:54:00:ab:cd:ef", true))
+        // An older note of another machine does not shorten the own one, and a wish for ever is cut short.
+        let _ = h.hear("m2", std.json.encode(Talk { shared: Decision {}, busy: [Busy { address: ONE_HOME, mac: "52:54:00:ab:cd:ef", left: 5 }] }), now)
+        assert h.busy_at(ONE_HOME).0 == now + BUSY && h.busy_at(ONE_HOME).2
+        let _ = h.hear("m2", std.json.encode(Talk { shared: Decision {}, busy: [Busy { address: ONE_HOME, mac: "52:54:00:ab:cd:ef", left: std.u64.MAX }] }), now + A_SECOND)
+        assert h.busy_at(ONE_HOME).0 == now + A_SECOND + BUSY && !h.busy_at(ONE_HOME).2
+    } }
+}
+
+test "R4 5 explain does not say that large messages pass when none came back since the break" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        let h = start_homes("192.168.77.240")?
+        let now = std.sys.Clock.now()
+        let small = std.json.encode(Talk { shared: Decision {} })
+        let _ = h.hear("m2", small, now)
+        // Nothing for two minutes. Then small messages for 30 seconds, and no large one.
+        for n in 0..30 { let _ = h.hear("m2", small, now + (120 + n) * A_SECOND) }
+        let f = facts()
+        f.homes.peers = h.peers(two_others(), now + 150 * A_SECOND)
+        let t = Trace {}
+        let _ = (try reach(f, "m2", mut t)).is_ok()
+        assert !t.steps.any({ s => s.step == "large-packets" }) || !t.doubts.is_empty()
+    } }
+}
