@@ -10,7 +10,7 @@
 
 A small pod network and load balancer for homelab clusters, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: planned.** The [design](docs/design.md) is approved, and there is no code yet. It works with k3s first and with [Rubedo](https://github.com/numinosumworks/rubedo) later. The other projects are built first.
+> **Status: planned.** The [design](docs/design.md) is approved, and there is no code yet. It works with k3s. The other projects are built first.
 
 ## What it will do
 
@@ -28,7 +28,7 @@ One person with a Kubernetes cluster of two to about ten Linux machines, and an 
 
 - **For homelabs only.** It is not meant for production or for large clusters.
 - **Linux only,** using what Linux already has: bridges, routes, nftables and WireGuard. No eBPF and no BGP.
-- **Not needed on one machine.** k3s brings its own network, and Rubedo starts with the standard network plugins.
+- **Not needed on one machine.** k3s brings its own network.
 - **No rules between pods yet.** Vas does not enforce the `NetworkPolicy` rules of your cluster, and warns when they have no effect.
 - **A mistake here can cut off a server,** so Vas must be able to undo its own changes.
 - **Blood is in early pre-alpha** and changes often.
@@ -46,7 +46,7 @@ One person with a Kubernetes cluster of two to about ten Linux machines, and an 
 
 *Vas* is Latin for vessel. A blood vessel carries blood to every part of the body, as this network carries traffic to every pod. For the alchemists, and for Carl Jung, the *vas* is also the vessel in which the change takes place.
 
-Vas is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Rubedo](https://github.com/numinosumworks/rubedo), [Sigillum](https://github.com/numinosumworks/sigillum) and [Rosarium](https://github.com/numinosumworks/rosarium). Each one works on its own.
+Vas is one of the Numinosum Works projects for homelabs, with [Tinctura](https://github.com/numinosumworks/tinctura), [Nekyia](https://github.com/numinosumworks/nekyia), [Sigillum](https://github.com/numinosumworks/sigillum), [Rosarium](https://github.com/numinosumworks/rosarium), [Circulatio](https://github.com/numinosumworks/circulatio) and [Draconis](https://github.com/numinosumworks/draconis). Each one works on its own.
 
 ## Licence
 
