@@ -31,6 +31,8 @@ jobs:
         env:
           # The first commit that follows the agreement between the works.
           COMMIT: 689fb7ad21fe5df6125be75d9027eba46a7ea282
+          # Nekyia pins its own version of Blood. Blood downloads it and checks its checksum.
+          BLOOD_TOOLCHAIN_AUTO: 1
         run: |
           git init -q "$RUNNER_TEMP/nekyia"
           cd "$RUNNER_TEMP/nekyia"
