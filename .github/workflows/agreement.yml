@@ -3,7 +3,7 @@ name: agreement
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/main.blood, src/access.blood, src/apply.blood, src/backup.blood, src/cluster.blood, src/network.blood, src/system.blood, tests/agreement.py, tools/cluster.py, tools/lab.py, .github/workflows/agreement.yml]
+    paths: [package.blood, package.lock, .github/actions/blood/action.yml, src/main.blood, src/access.blood, src/apply.blood, src/backup.blood, src/cluster.blood, src/network.blood, src/system.blood, tests/agreement.py, tools/cluster.py, tools/lab.py, .github/workflows/agreement.yml]
 
 permissions:
   contents: read

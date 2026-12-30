@@ -3,7 +3,7 @@ name: proof
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [proof/**, tools/lab.py, tools/lab.Dockerfile, .github/workflows/proof.yml]
+    paths: [.github/actions/blood/action.yml, proof/**, tools/lab.py, tools/lab.Dockerfile, .github/workflows/proof.yml]
 
 permissions:
   contents: read

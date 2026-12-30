@@ -3,7 +3,7 @@ name: homes
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/home.blood, src/cluster.blood, src/holding.blood, src/homes.blood, src/range.blood, src/services.blood, tests/homes.py, tools/cluster.py, tools/lab.py, tools/watch.py, .github/workflows/homes.yml]
+    paths: [package.blood, package.lock, .github/actions/blood/action.yml, src/home.blood, src/cluster.blood, src/holding.blood, src/homes.blood, src/range.blood, src/services.blood, tests/homes.py, tools/cluster.py, tools/lab.py, tools/watch.py, .github/workflows/homes.yml]
 
 permissions:
   contents: read

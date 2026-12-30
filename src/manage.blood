@@ -29,7 +29,7 @@ pub layer Manage.Server(started: u64): Manage needs { Home, Log, std.sys.Fs, std
 
     fn call(who: Caller, call: ToolCall) -> str {
         let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
-        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
             provide { ClusterHttp(access.clone()) } {
                 // Reading and the emergency stop never wait for a change that takes long.
                 if call.tool == PAUSE || !is_change(call) { answer_call(started, who, call) } else { Shared.with_mutex<u64, str>(one_at_a_time) { mut _n => answer_call(started, who, call) } }

@@ -3,7 +3,7 @@ name: install
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/main.blood, src/log.blood, src/backup.blood, src/release.blood, src/system.blood, src/switch.blood, src/wayback.blood, install.sh, tests/install.py, tests/systems.py, tools/make-release.sh, tools/make-test-releases.sh, tools/cluster.py, tools/lab.py, .github/workflows/install.yml]
+    paths: [package.blood, package.lock, .github/actions/blood/action.yml, src/main.blood, src/log.blood, src/backup.blood, src/release.blood, src/system.blood, src/switch.blood, src/wayback.blood, install.sh, tests/install.py, tests/systems.py, tools/make-release.sh, tools/make-test-releases.sh, tools/cluster.py, tools/lab.py, .github/workflows/install.yml]
 
 permissions:
   contents: read
