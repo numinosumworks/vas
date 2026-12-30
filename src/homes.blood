@@ -13,8 +13,8 @@ struct Decision {
     /// while the owner decides something else on another one.
     stop: u64 = 0,
     paused: bool = false,
-    /// Which stop this is: the machine where it began, and its number there. After a resume, the stop
-    /// that was lifted.
+    /// Which stops these are, with commas between them: the machine where one began, its number there,
+    /// and something by chance. After a resume, the stops that were lifted.
     which: str = "",
     /// How many changes tools can make in an hour, on each machine.
     limit: u64 = 10,
@@ -40,6 +40,8 @@ struct Peer {
     spoke: bool,
     /// Whether a large message came back lately. It counts only while `silent` is small.
     large: bool,
+    /// The same, without the time that a machine gets after a break. Only this proves something.
+    tested: bool = false,
     checks: Vec<Check> = [],
 }
 
@@ -128,9 +130,13 @@ fn read_shared() -> Decision needs { std.sys.Fs } { std.json.decode<Decision>(st
 
 fn Decision.range(s: Decision) -> HomeRange { HomeRange { first: s.first.clone(), last: s.last.clone() } }
 
-/// What counts when a machine knows `a` and hears `b`. All machines come to the same result, in any
-/// order. With the same number, an emergency stop wins, so that it is never lost. A resume ends only
-/// the stop that its machine knew. Another one stays, also when its number is lower.
+/// More than this is no list of stops, and would make messages between machines too large.
+const MOST_NAMES: u64 = 4000
+
+/// What counts when a machine knows `a` and hears `b`. It is the same when `b` hears `a`. With the same
+/// number, an emergency stop wins. Stops that meet are all remembered, and a resume ends only those that
+/// its machine knew, so none is lost. In some orders, a stop that was lifted comes back together with
+/// one that was not. The next resume ends both.
 fn merged(a: Decision, b: Decision) -> Decision {
     let out = a.clone()
     let is_later = b.epoch > a.epoch || b.epoch == a.epoch && "${b.first} ${b.last} ${b.limit}".cmp("${a.first} ${a.last} ${a.limit}") == .Greater
@@ -140,13 +146,21 @@ fn merged(a: Decision, b: Decision) -> Decision {
         out.last = b.last.clone()
         out.limit = b.limit
     }
-    if b.stop > MOST_EPOCH { return out }
+    if b.stop > MOST_EPOCH || b.which.len() > MOST_NAMES { return out }
     let is_newer = if b.stop != a.stop { b.stop > a.stop } else if b.paused != a.paused { b.paused } else { b.which.cmp(a.which) == .Greater }
     let (last, other) = if is_newer { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
-    let is_unknown = other.paused && !last.paused && other.which != last.which
     out.stop = last.stop
-    out.paused = last.paused || is_unknown
-    out.which = if is_unknown { other.which } else { last.which }
+    out.paused = last.paused
+    out.which = last.which.clone()
+    if !other.paused { return out }
+    let known = last.which.split(", ")
+    let names = other.which.split(", ").filter { n => !known.contains(n) }
+    if last.paused { for n in known { names.push(n.clone()) } }
+    if names.is_empty() { return out }
+    names.sort()
+    let all = std.text.join(names, ", ")
+    out.paused = true
+    if all.len() <= MOST_NAMES { out.which = all }
     out
 }
 
@@ -208,7 +222,7 @@ fn Homes.peers(mut h: Homes, w: Wanted, now: u64) -> Vec<Peer> {
     for o in w.others {
         if !h.heard.contains(o.name) { h.heard.insert(o.name.clone(), Heard { at: now, large: 0, since: now }) }
         let x = h.heard.get_cloned(o.name) ?? Heard { at: now, large: 0, since: now }
-        found.push(Peer { name: o.name.clone(), silent: (now - std.num.min(now, x.at)) / A_SECOND, spoke: x.spoke, large: now < std.num.max(x.large, x.since) + LARGE_LATE, checks: x.checks.clone() })
+        found.push(Peer { name: o.name.clone(), silent: (now - std.num.min(now, x.at)) / A_SECOND, spoke: x.spoke, large: now < std.num.max(x.large, x.since) + LARGE_LATE, tested: x.large > 0 && now < x.large + LARGE_LATE, checks: x.checks.clone() })
     }
     found
 }

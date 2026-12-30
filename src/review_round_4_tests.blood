@@ -16,8 +16,12 @@ test "R4 2 a stop after a new installation is not one that was lifted before it"
     provide { std.sys.MemFs() } {
         std.sys.Fs.make_dir_all(DATA)?
         write_private(ACCEPTED, std.json.encode(owner_took([])))?
+        // Linux gives another value each time.
+        std.sys.Fs.make_dir_all("/proc/sys/kernel/random")?
+        std.sys.write_text(CHANCE, "one\n")?
         set_pause(true)?
         set_pause(false)?
+        std.sys.write_text(CHANCE, "two\n")?
         let known_to_m2 = read_shared()
         // `uninstall` removes the decisions, and `install` and `on` begin again.
         std.sys.Fs.remove(SHARED)?

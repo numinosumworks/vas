@@ -236,3 +236,35 @@ test "a machine that answers again has time to answer a large message" {
         assert !is_large
     }
 }
+
+test "a resume ends all stops that its machine knew, and no other one" {
+    let both = merged(Decision { stop: 1, paused: true, which: "m1 1" }, Decision { stop: 2, paused: true, which: "m2 2" })
+    assert both.which == "m1 1, m2 2" && both == merged(Decision { stop: 2, paused: true, which: "m2 2" }, Decision { stop: 1, paused: true, which: "m1 1" })
+    assert !merged(both, Decision { stop: 3, which: both.which.clone() }).paused
+    let left = merged(both, Decision { stop: 3, which: "m2 2" })
+    assert left.paused && left.which == "m1 1" && left.stop == 3
+    assert !merged(left, Decision { stop: 4, which: "m1 1" }).paused
+    // Names without an end do not make messages too large, and the stop stays.
+    let long = Decision { stop: 2, paused: true, which: "x".repeat(MOST_NAMES) }
+    let kept = merged(both, long)
+    assert kept.paused && kept.which.len() <= MOST_NAMES
+    assert merged(both, Decision { stop: 9, which: "x".repeat(MOST_NAMES + 1) }) == both
+}
+
+test "explain passes large packets only when one came back" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        let h = start_homes("192.168.77.240")?
+        let now = std.sys.Clock.now() + 200 * A_SECOND
+        let _ = h.hear("m2", std.json.encode(Talk { shared: Decision {} }), now)
+        assert h.peers(two_others(), now)[0].large && !h.peers(two_others(), now)[0].tested
+        let _ = h.hear("m2", std.json.encode(Talk { shared: Decision {}, is_answer: true, large: "x" }), now)
+        assert h.peers(two_others(), now)[0].tested && !h.peers(two_others(), now + LARGE_LATE)[0].tested
+    }
+}
+
+test "the owner sees which access Vas will use, and never its token" {
+    let a = Access { server: "https://192.168.77.11:6443", ca: "one", token: "abc" }
+    assert access_line(a).contains(a.server) && !access_line(a).contains("abc")
+    assert access_line(a) != access_line(Access { server: a.server.clone(), ca: "two", token: "abc" })
+    assert access_line(a) != access_line(Access { server: a.server.clone(), ca: "one", token: "abd" })
+}

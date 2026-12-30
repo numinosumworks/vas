@@ -150,14 +150,12 @@ fn connect_command(options: ToolOptions) -> (u8, str) needs { std.sys.Process, s
     try {
         not_while_paused()?
         if file == "" && k3s_unit() != "k3s" { fail not_ready("this machine has no control server of k3s. Give the access with --config FILE") }
-        let server = if file == "" { "the k3s of this machine, with the account that Vas makes there" } else {
-            let a = read_config(file)?
-            "${a.server}. Its authority and token have the fingerprint ${sha256_hex("${a.ca} ${a.token}")[..16]}"
-        }
-        let effects = Effects { action: "connect", target: "cluster", lines: ["Vas uses this access to the cluster from now on: $server"] }
+        // It is read only once, so that what the owner confirms is what Vas uses.
+        let given: Option<Access> = if file == "" { .None } else { .Some(read_config(file)?) }
+        let effects = Effects { action: "connect", target: "cluster", lines: [if given is .Some(a) { access_line(a) } else { "Vas uses this access to the cluster from now on: the k3s of this machine, with the account that Vas makes there" }] }
         let confirm = w.values.lookup("--confirm") ?? ""
         if unless_confirmed(effects, [], if file == "" { "connect" } else { "connect --config ${shell_word(file)}" }, confirm) is .Some(preview) { return (if confirm == "" { 0 } else { 2 }, preview) }
-        with_log(effects, confirm) { => try { save_access(if file == "" { make_account()? } else { read_config(file)? })? } }?
+        with_log(effects, confirm) { => try { save_access(if given is .Some(a) { a.clone() } else { make_account()? })? } }?
         (0, done_answer(effects, [], []))
     } catch { Refused { code, cause } => (2, refused(Refused { code, cause })) }
 }

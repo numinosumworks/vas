@@ -271,8 +271,7 @@ fn missing_here(me: str) -> str needs { Cluster, std.sys.Fs, std.sys.Process } f
 // Each of these has its own connections, because k3s restarts between them.
 
 /// This machine, as the cluster knows it, with the access in `file`.
-fn member_with(file: str) -> Member needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
-    let access = read_config(file)?
+fn member_with(access: Access) -> Member needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
     provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
         provide { ClusterHttp(access.clone()) } { member_from(read_object(NODES)? ?? "", own_homes())? }
     }

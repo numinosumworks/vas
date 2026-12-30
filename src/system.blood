@@ -192,6 +192,7 @@ fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, s
     // The decisions and the way back of an earlier installation can be here, without its program or its unit.
     let had_program = there(PROGRAM)
     let had_unit = there(UNIT)
+    let is_saved = false
     let is_new = !had_program && !had_unit && !there(DATA) && !there(LIBRARY)
     let effects = Effects { action: INSTALL, target: VERSION, lines: [if there(ACCEPTED) { "Installed Vas $VERSION as the service vas. It uses the decisions of an earlier installation, and starts the network of Vas at once" } else { "Installed Vas $VERSION as the service vas. It changes no network until sudo vas on" }] }
     try {
@@ -201,7 +202,10 @@ fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, s
             write_private(OWN_GROUP, "")?
         }
         let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Refused { code: "INSTALL_FAILED", cause: "the program cannot find itself" } }
-        if had_program { let _ = run("cp", ["-a", PROGRAM, EARLIER])? }
+        if had_program {
+            let _ = run("cp", ["-a", PROGRAM, EARLIER])?
+            is_saved = true
+        }
         put_program(own, PROGRAM)?
         put_file(UNIT, SERVICE)?
         log_system(effects, "", "")?
@@ -214,7 +218,7 @@ fn install_service() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Unix, s
             fail Refused { code: "INSTALL_FAILED", cause: "$cause. Everything was removed again" }
         }
         let _ = run("systemctl", ["disable", "--now", "vas.service"]) ?? ""
-        if !had_program { remove_file(PROGRAM) ?? () } else if there(EARLIER) { let _ = run("mv", ["-f", EARLIER, PROGRAM]) ?? "" }
+        if !had_program { remove_file(PROGRAM) ?? () } else if is_saved { let _ = run("mv", ["-f", EARLIER, PROGRAM]) ?? "" } else { remove_file(EARLIER) ?? () }
         if !had_unit { remove_file(UNIT) ?? () }
         let _ = run("systemctl", ["daemon-reload"]) ?? ""
         fail Refused { code: "INSTALL_FAILED", cause: "$cause. The decisions, the key and the way back of the earlier installation are still in $DATA and $LIBRARY" }
@@ -236,7 +240,9 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
     let is_server = unit == "k3s"
     if is_server != (file == "") { refuse(if is_server { "this machine has the control server, so it needs no --config" } else { "this machine needs the access that sudo vas on wrote on the machine with the control server, in $ACCESS_FILE" })? }
     for e in std.sys.Fs.list("/etc/cni/net.d") ?? [] { if !e.name.starts_with(".") { refuse("another program already gives pods a network, with the file /etc/cni/net.d/${shorten(quoted(e.name), 100)}")? } }
-    let member = if is_server { member_from(kubectl(["get", "nodes", "--output=json"])?, own_homes())? } else { member_with(file)? }
+    // It is read only once, so that what the owner confirms is what Vas uses.
+    let given: Option<Access> = if is_server { .None } else { .Some(read_config(file)?) }
+    let member = if given is .Some(a) { member_with(a)? } else { member_from(kubectl(["get", "nodes", "--output=json"])?, own_homes())? }
     if !is_server && member.flannel != "none" { fail Refused { code: "NOT_READY", cause: "the control server still starts Flannel for all machines. Run sudo vas on there first" } }
     if member.flannel == "host-gw" || member.flannel.starts_with("wireguard") && member.flannel != "wireguard-native" { refuse("k3s uses the kind ${quoted(member.flannel)} of Flannel, and Vas can only take the place of vxlan and wireguard-native")? }
     let lines: Vec<str> = ["Every pod on ${member.me} that has its own network starts again and gets a new address. Apps have 30 seconds to stop"]
@@ -244,6 +250,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
         lines.push("k3s starts again without Flannel and ServiceLB, by the new file $K3S_FILE")
         lines.push("Vas gets an account in the cluster. It can read machines, pods, services and rules between pods, and write only the addresses of services, and what the machines tell each other in the namespace $SPACE. It cannot read Secrets")
     } else { lines.push("k3s starts again and uses the network of Vas") }
+    if given is .Some(a) { lines.push(access_line(a)) }
     lines.push("The devices and firewall rules that Flannel leaves behind are removed. Other rules stay as they are")
     lines.push("When Nekyia runs here, lift its emergency stop first, because it does not learn new addresses of pods during a stop")
     if member.others > 0 && is_server { lines.push("The ${member.others} other machines cannot reach the pods here, and their pods lose Flannel when k3s starts again there, until sudo vas on ran on each of them") }
@@ -256,7 +263,7 @@ fn turn_on(file: str, confirm: str) -> str needs { Home, std.sys.Process, std.sy
     with_log(effects, confirm) { => try {
         let ways = ways_of(look()?, Wanted { range: "", cluster: "" })
         let before = Home.answering(ways)
-        let access = if is_server { make_account()? } else { read_config(file)? }
+        let access = if given is .Some(a) { a.clone() } else { make_account()? }
         save_access(access)?
         if is_server { write_private(ACCESS_FILE, config_text(access))? }
         with_way_back(back) { => try {

@@ -146,7 +146,7 @@ fn reach(f: Facts, name: str, mut t: Trace) needs { std.sys.Process, Home } fail
     t.pass("machine", name)
     t.pass("tunnel", name)
     if peer is .Some(p) && !is_silent && !p.large { fail Broken { step: "large-packets", machine: name.clone(), cause: "small packets reach $name and come back, and large ones do not", next: next_for("LARGE_PACKETS_LOST", name) } }
-    t.pass("large-packets", name)
+    if peer is .Some(p) && !is_silent && p.tested { t.pass("large-packets", name) } else { t.doubts.push("no large packet came back from $name yet since the connection began, so only small ones were tested") }
 }
 
 /// The way between two machines, of which none has to be this one.

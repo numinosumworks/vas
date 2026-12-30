@@ -103,6 +103,9 @@ fn read_config(path: str) -> Access needs { std.sys.Fs } fails { Refused } {
     access_from_config(text)?
 }
 
+/// What the owner sees of an access before Vas uses it.
+fn access_line(a: Access) -> str { "Vas uses this access to the cluster from now on: ${a.server}. Its authority and token have the fingerprint ${sha256_hex("${a.ca} ${a.token}")[..16]}" }
+
 fn save_access(a: Access) needs { std.sys.Fs } fails { Refused } { write_private(ACCESS, std.json.encode(a))? }
 
 /// How to reach the cluster, or `.None` when nothing usable was saved.
