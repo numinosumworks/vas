@@ -3,7 +3,7 @@ name: speed
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [tools/cluster.py, tools/lab.py, tests/speed.py, .github/workflows/speed.yml]
+    paths: [package.blood, package.lock, .github/actions/blood/action.yml, tools/cluster.py, tools/lab.py, tests/speed.py, .github/workflows/speed.yml]
 
 permissions:
   contents: read

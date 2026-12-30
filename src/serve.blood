@@ -226,7 +226,7 @@ fn serve_task(is_homes: bool) needs { Log, std.sys.Fs, std.sys.Process, std.sys.
     let had = HomeState {}
     while true {
         let access = read_access() ?? Access { server: "https://127.0.0.1:1", ca: "", token: "none" }
-        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
+        provide { ClusterRoots(access.ca.clone()), http.DnsLookup, tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, max_idle_per_host: 1, max_idle_total: 1 }) } {
             provide { ClusterHttp(access.clone()) } {
                 if is_homes {
                     keep_homes(access) catch { std.sys.IoError { .. } => {

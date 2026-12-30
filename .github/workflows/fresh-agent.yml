@@ -3,7 +3,7 @@ name: fresh-agent
 # A filter on a pull request looks at all of its commits, so this looks at each push.
 on:
   push:
-    paths: [src/explain.blood, src/checks.blood, tools/cluster.py, tools/lab.py, tools/fresh-agent.py, .github/workflows/fresh-agent.yml]
+    paths: [package.blood, package.lock, .github/actions/blood/action.yml, src/explain.blood, src/checks.blood, tools/cluster.py, tools/lab.py, tools/fresh-agent.py, .github/workflows/fresh-agent.yml]
 
 permissions:
   contents: read

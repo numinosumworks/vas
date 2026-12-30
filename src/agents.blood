@@ -30,7 +30,7 @@ fn agent_tool(name: str, about: str, hints: mcp.Tool.Annotations, takes: str, an
     let shapes: Vec<str> = answers.map { a => a.encode() }
     shapes.push(Failure.json_schema().encode())
     mcp.Tool.new(name.clone(), about.clone(), mcp.Schema.parse("{\"type\":\"object\",\"additionalProperties\":false,$takes}")?)
-        .with_output_schema(mcp.Schema.parse("{\"type\":\"object\",\"anyOf\":[${std.text.join(shapes, ",")}]}")?)
+        .with_output_schema(mcp.Schema.parse("{\"type\":\"object\",\"anyOf\":[${std.text.join(shapes, ",")}]}")?.into_object())
         .with_annotations(hints.clone())
 }
 
@@ -90,7 +90,7 @@ fn takes_confirm(tool: mcp.Tool) -> bool {
 fn agent_answer(code: u8, answer: str) -> mcp.Tool.Result {
     mcp.Tool.Result {
         content: [.Text(answer.clone())],
-        structured: (try mcp.JsonObject.parse(answer)).ok(),
+        structured: (try mcp.JsonObject.parse(answer)).ok().map { move o => o.into_value() },
         status: if code == 0 { .Ok } else { .Error },
     }
 }
