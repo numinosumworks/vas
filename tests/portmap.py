@@ -28,29 +28,38 @@ def add(portmap, space, number):
     return p, json.dumps(config)
 
 
-def finish(started):
-    # Both wait for their configuration, so they begin at the same moment.
+def finish(portmap, space, numbers):
+    """Calls `portmap` for these pods at the same time. Returns how many calls had to be made again."""
+    started = [add(portmap, space, n) for n in numbers]
+    # All wait for their configuration, so they begin at the same moment.
     for p, config in started:
         p.stdin.write(config)
         p.stdin.close()
-    for p, _ in started:
+    met = []
+    for n, (p, _) in zip(numbers, started):
         said = p.stdout.read()
         if p.wait(timeout=60) != 0:
-            raise Failed(f"portmap: {said}")
+            # Both made the same chain. Kubernetes starts such a pod again, so this calls again too.
+            if len(numbers) == 1 or "File exists" not in said:
+                raise Failed(f"portmap: {said}")
+            met.append(n)
+    for n in met:
+        finish(portmap, space, [n])
+    return len(met)
 
 
 def doubled(portmap, space, is_first_done):
-    """The rules that are there twice after two calls at the same time."""
+    """The rules that are there twice after two calls at the same time, and how many calls failed first."""
     try:
         for name in (space, f"{space}-pod"):
             sh(["ip", "netns", "add", name])
         if is_first_done:
-            finish([add(portmap, space, 10)])
-        finish([add(portmap, space, 11), add(portmap, space, 12)])
+            finish(portmap, space, [10])
+        met = finish(portmap, space, [11, 12])
         rules = [x for x in sh(["ip", "netns", "exec", space, "iptables", "-w", "-t", "nat", "-S"]).splitlines() if x.startswith("-A")]
         if sum("--to-destination 10.42.0.1" in x for x in rules) < 2:
             raise Failed(f"portmap made no rules for the two pods: {rules}")
-        return [x for x, n in collections.Counter(rules).items() if n > 1]
+        return [x for x, n in collections.Counter(rules).items() if n > 1], met
     finally:
         for name in (space, f"{space}-pod"):
             subprocess.run(["ip", "netns", "del", name], stderr=subprocess.DEVNULL)
@@ -70,12 +79,13 @@ def main():
         for is_first_done in (False, True):
             what = "after one that was finished" if is_first_done else "in an empty network"
             seen = collections.Counter()
-            hit = 0
+            hit = again = 0
             for i in range(rounds):
-                found = doubled(portmap, f"pm{i}", is_first_done)
+                found, met = doubled(portmap, f"pm{i}", is_first_done)
+                again += met
                 hit += bool(found)
                 seen.update(found)
-            print(f"two calls at the same time, {what}: a double rule in {hit} of {rounds} rounds", flush=True)
+            print(f"two calls at the same time, {what}: a double rule in {hit} of {rounds} rounds, and {again} calls failed first, because the other one made the same chain", flush=True)
             for rule, n in seen.most_common():
                 print(f"  {n} times: {rule}", flush=True)
             if is_first_done == (hit > 0):
