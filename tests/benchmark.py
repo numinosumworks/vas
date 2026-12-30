@@ -107,13 +107,13 @@ def everything(lab, name, is_encrypted):
         time.sleep(10)
     before = encrypted(lab.machines[0])
     speeds = [measure(lab, name)]
-    if is_encrypted:
-        speeds += other_processors(lab, name, lab.machines[0].run("wg show interfaces").strip())
     through = (encrypted(lab.machines[0]) - before) / 1_000_000
     if is_encrypted != (through > 100):
         raise Failed(f"{name}: {through:.0f} MB went through WireGuard")
     wait = delay(lab)
     say(f"{name}: {wait:.3f} ms there and back, {through:.0f} MB went through WireGuard")
+    if is_encrypted:
+        speeds += other_processors(lab, name, lab.machines[0].run("wg show interfaces").strip())
     return speeds, wait
 
 
