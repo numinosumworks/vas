@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(sudo *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr review *)",
+      "Bash(gh api *merge*)",
+      "Bash(gh api *ruleset*)",
+      "Bash(gh release *)",
+      "Bash(gh repo *)",
+      "Bash(gh secret *)",
+      "Bash(git tag *)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f *)",
+      "Bash(git push * main)",
+      "Bash(git push *:main*)",
+      "Bash(git push *--tags*)",
+      "Bash(kubectl *)",
+      "Bash(helm *)",
+      "Bash(k9s *)",
+      "Bash(flux *)",
+      "Bash(docker *--privileged*)",
+      "Bash(docker *--cap-add*)",
+      "Bash(docker *--net*host*)",
+      "Bash(docker *--network*host*)",
+      "Bash(ifconfig *)",
+      "Bash(route *)",
+      "Bash(networksetup *)",
+      "Bash(pfctl *)"
+    ]
+  }
+}
