@@ -1,0 +1,85 @@
+namespace vas
+
+const KEY_2: str = "mUVkyLpPc2bW6hkpGvPRVdSBhgXfXCD8XbRMmlOjYQE="
+const KEY_3: str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
+
+fn two_others() -> Wanted {
+    Wanted { range: "10.42.0.0/24", cluster: "10.42.0.0/16", others: [
+        Other { name: "m2", address: "192.168.77.12", range: "10.42.1.0/24", key: KEY_2 },
+        Other { name: "m3", address: "192.168.77.13", range: "10.42.2.0/24", key: KEY_3 },
+    ] }
+}
+
+fn cause_of(w: Wanted) -> str { 
+    try {
+        check_wanted(w)?
+        "accepted"
+    } catch { Refused { cause, .. } => cause }
+ }
+
+test "a normal wanted state is accepted" { assert cause_of(two_others()) == "accepted" }
+
+test "a range must be written exactly" {
+    assert parse_range("10.42.1.0/24") == .Some(Range { first: 0x0a2a0100, bits: 24 })
+    for bad in ["10.42.1.1/24", "10.42.1.0", "10.42.1.0/", "10.42.1.0/33", "10.42.1.0/024", "10.42.1.0/7", "10.42.01.0/24", " 10.42.1.0/24", "10.42.1.0/24 ", "10.42.1.0/24/1", "fd00::/64", "", "/", "10.42.1.0/-1"] {
+        assert parse_range(bad).is_none()
+    }
+}
+
+test "a range knows what is inside it" {
+    let .Some(all) = parse_range("10.42.0.0/16") else { assert false; return }
+    let .Some(one) = parse_range("10.42.255.0/24") else { assert false; return }
+    let .Some(next) = parse_range("10.43.0.0/24") else { assert false; return }
+    assert all.covers(one) && !one.covers(all) && !all.covers(next)
+    assert all.has(0x0a2affff) && !all.has(0x0a2b0000)
+    assert all.meets(one) && one.meets(all) && !all.meets(next)
+    assert one.at(1) == "10.42.255.1"
+}
+
+test "a key has the form of WireGuard" {
+    assert is_key(KEY_2)
+    for bad in ["", "abc", "$KEY_2=", "-UVkyLpPc2bW6hkpGvPRVdSBhgXfXCD8XbRMmlOjYQE=", "mUVkyLpPc2bW6hkpGvPRVdSBhgXfXCD8XbRMmlOjYQEE", "mUVkyLpPc2bW6hkpGvPRVdSBhgXfXCD8XbRMmlOjY\nE="] { assert !is_key(bad) }
+}
+
+test "a machine has the name of a machine" {
+    assert is_machine_name("m2") && is_machine_name("node-1.home.example")
+    for bad in ["", "-a", "a-", ".a", "a..b", "A", "a b", "a;reboot", "a\nb", "ä", "a/b", "$KEY_2$KEY_2$KEY_2$KEY_2$KEY_2$KEY_2"] { assert !is_machine_name(bad) }
+}
+
+test "a wanted state with something wrong is refused" {
+    let w = two_others()
+    w.others[0].key = "abc"
+    assert cause_of(w).contains("key")
+    let w = two_others()
+    w.others[0].name = "m2; reboot"
+    assert cause_of(w).contains("name")
+    let w = two_others()
+    w.others[0].address = "192.168.77.12 dev eth0"
+    assert cause_of(w).contains("address")
+    let w = two_others()
+    w.others[0].range = "10.42.0.0/24"
+    assert cause_of(w).contains("overlap")
+    let w = two_others()
+    w.others[1].range = "192.168.77.0/24"
+    assert cause_of(w).contains("outside")
+    let w = two_others()
+    w.others[1].address = "10.42.7.7"
+    assert cause_of(w).contains("range of the pods")
+    let w = two_others()
+    w.others[1].key = KEY_2
+    assert cause_of(w).contains("twice")
+    let w = two_others()
+    w.others[1].address = "192.168.77.12"
+    assert cause_of(w).contains("twice")
+    let w = two_others()
+    w.range = "0.0.0.0/8"
+    assert cause_of(w) != "accepted"
+}
+
+test "loopback, multicast and empty addresses are not machines" {
+    for bad in ["127.0.0.1", "0.0.0.0", "224.0.0.5", "255.255.255.255", "169.254.1.1"] {
+        let w = two_others()
+        w.others[0].address = bad.clone()
+        assert cause_of(w).contains("address")
+    }
+}

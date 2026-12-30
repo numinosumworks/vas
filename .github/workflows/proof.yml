@@ -1,0 +1,31 @@
+name: proof
+
+# A filter on a pull request looks at all of its commits, so this looks at each push.
+on:
+  push:
+    paths: [proof/**, tools/lab.py, tools/lab.Dockerfile, .github/workflows/proof.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: proof (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: cd proof && blood build proof.main -o ../target/proof
+      - run: ls -l /dev/kvm || echo "no virtual machines here"
+      - run: sudo --preserve-env=GITHUB_ACTIONS python3 proof/run.py target/proof

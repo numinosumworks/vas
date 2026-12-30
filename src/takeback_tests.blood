@@ -1,0 +1,216 @@
+namespace vas
+
+/// Programs that are not real. Calls are written to /calls, and a call that contains a text of `broken` fails.
+layer FakeLinux(broken: Vec<str>): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let words: Vec<str> = [cmd.program.clone()]
+        for a in cmd.args { words.push(a.clone()) }
+        let line = std.text.join(words, " ")
+        std.sys.write_text("/calls", "${std.sys.Fs.read_text("/calls") ?? ""}$line\n")?
+        if line.starts_with("install -d ") { std.sys.Fs.make_dir_all(words[words.len() - 1])? }
+        // As in systemd, the timer is active only between its start and its stop.
+        let timer = (std.sys.Fs.read_text("/calls") ?? "").lines().filter { c => c == "systemctl start vas-takeback-wait.service" || c == "systemctl stop vas-takeback-wait.service" }
+        let is_off = line == "systemctl is-active vas-takeback-wait.service" && (timer.is_empty() || timer[timer.len() - 1].contains("stop"))
+        let works = !is_off && !broken.any({ b => line.contains(b) })
+        // What systemd does when the way back is started.
+        if works && line == "systemctl start vas-takeback.service" && std.sys.Fs.exists(ARMED)? { std.sys.Fs.rename(ARMED, TAKEN_BACK)? }
+        let said = if words[0] == "ss" { std.sys.Fs.read_text("/port-${line.split(":")[1]}") ?? "" } else if line.starts_with("ip -j -4 addr") { "$HOME_ADDRESSES]" } else if line.starts_with("ip -j -4 route") { "$HOME_ROUTES]" } else if line.starts_with("ip -j") { "$HOME_LINKS]" } else if line == "systemctl is-active vas-takeback-wait.service" { "active\n" } else if line.starts_with("arping -D") { std.sys.Fs.read_text("/answers") ?? "" } else if line.starts_with("arping -c 1") && there("/router") { "reply" } else { "" }
+        std.sys.Output { status: .Code { code: if works { 0 } else { 1 } }, stdout: if works { said } else { "" }, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// What answers: everything until the call `cuts` was made, and then only what is in `left`.
+layer FakeHome(cuts: str, left: Vec<str>): Home needs { std.sys.Fs } {
+    fn answering(ways: Vec<Way>) -> Vec<str> {
+        let cut = cuts != "" && (std.sys.Fs.read_text("/calls") ?? "").contains(cuts)
+        let found: Vec<str> = []
+        for w in ways { if !cut || left.contains(w.name) { found.push(w.name.clone()) } }
+        found
+    }
+}
+
+fn calls() -> Vec<str> needs { std.sys.Fs } { (std.sys.Fs.read_text("/calls") ?? "").lines() }
+fn place_of(line: str) -> u64 needs { std.sys.Fs } { calls().find_index({ c => c.contains(line) }) ?? 9999 }
+
+fn one_change() -> Change { Change { kind: "routes", commands: [["ip", "route", "replace", "10.42.1.0/24", "dev", "vas-wg"]] } }
+fn some_ways() -> Vec<Way> { [Way { name: "the router", address: "192.168.77.1", device: "eth0" }, Way { name: "m2", address: "192.168.77.12", device: "eth0" }] }
+
+fn try_change(ways: Vec<Way>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } {
+    std.sys.Fs.make_dir_all("/etc/systemd/system") ?? ()
+    try {
+        let now = look()?
+        make_change(one_change(), now, ways)?
+        "done"
+    } catch { Refused { code, cause } => "$code $cause" }
+}
+
+test "the way back stands before the change and is gone after it" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()) == "done"
+        assert place_of("systemctl enable vas-takeback.service") < place_of("systemctl start vas-takeback-wait.service")
+        assert place_of("systemctl start vas-takeback-wait.service") < place_of("systemctl is-active vas-takeback-wait.service")
+        assert place_of("systemctl is-active vas-takeback-wait.service") < place_of("ip route replace")
+        assert place_of("ip route replace") < place_of("systemctl stop vas-takeback-wait.service")
+        assert place_of("systemctl start vas-takeback.service") == 9999
+        assert !(std.sys.Fs.exists(ARMED) ?? true) && !(std.sys.Fs.exists(TAKEN_BACK) ?? true)
+        assert (std.sys.Fs.read_text("$BACK/ip") ?? "") == "link del vas0\nlink del vas-wg\n"
+        assert (std.sys.Fs.read_text("$BACK/nft") ?? "") == "table ip vas {}\ndelete table ip vas\n"
+    }
+}
+
+test "without a timer nothing is changed" {
+    for broken in ["start vas-takeback-wait.service", "is-active vas-takeback-wait.service", "daemon-reload", "enable vas-takeback.service"] {
+        provide { std.sys.MemFs(), FakeLinux([broken.clone()]), FakeHome("", []), std.sys.Clock.Test } {
+            assert try_change(some_ways()) != "done"
+            assert place_of("ip route replace") == 9999
+            assert !(std.sys.Fs.exists(ARMED) ?? true)
+        }
+    }
+}
+
+test "a change that cuts something off is taken back at once, and names what is gone" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip route replace", ["m2"]), std.sys.Clock.Test } {
+        let said = try_change(some_ways())
+        assert said.starts_with("CHANGE_TAKEN_BACK") && said.contains("the router") && !said.contains("m2")
+        assert place_of("ip route replace") < place_of("systemctl start vas-takeback.service")
+        assert !(std.sys.Fs.exists(ARMED) ?? true)
+    }
+}
+
+test "something that did not answer before does not stop a repair" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip -j", ["m2"]), std.sys.Clock.Test } { assert try_change(some_ways()) == "done" }
+}
+
+test "only a port that answered before is asked again" {
+    let ways: Vec<Way> = [Way { name: "m2", address: "192.168.77.12", device: "eth0" }, Way { name: "m3", address: "192.168.77.13", device: "eth0" }]
+    let again = asked_again(ways, ["m2", "m2, port 53"])
+    assert again.len() == 1 && again[0].name == "m2" && again[0].ports == [53u16]
+}
+
+fn foreign(p: Present, ours: bool) -> str {
+    try {
+        refuse_foreign_device(p, ours)?
+        "fine"
+    } catch { Refused { code, .. } => code }
+}
+
+test "devices that Vas did not make are refused, and its own are not" {
+    let other = seen(",{\"ifname\":\"vas0\",\"linkinfo\":{\"info_kind\":\"vlan\"}}", "", "", "", "")?
+    assert foreign(other, true) == "BAD_INPUT" && foreign(other, false) == "BAD_INPUT"
+    assert foreign(all_there()?, true) == "fine" && foreign(all_there()?, false) == "BAD_INPUT"
+    assert foreign(seen("", "", "", "", "")?, false) == "fine"
+}
+
+test "some pods are asked after a change, under one name" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(PODS)?
+        assert pod_ways().is_empty()
+        for i in 2..12 { std.sys.write_text("$PODS/10.42.0.$i", std.json.encode(Holder { id: "a$i", ifname: "eth0", device: "vas$i", time: 0 }))? }
+        assert pod_ways().len() == PODS_ASKED && pod_ways()[0].name == THE_PODS && pod_ways()[0].device == BRIDGE
+    }
+}
+
+test "a program that fails in the middle of a change takes it back" {
+    provide { std.sys.MemFs(), FakeLinux(["ip route replace"]), FakeHome("", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()).starts_with("CHANGE_TAKEN_BACK")
+        assert place_of("systemctl start vas-takeback.service") != 9999
+    }
+}
+
+test "when the way back cannot be started by Vas, the timer keeps running" {
+    provide { std.sys.MemFs(), FakeLinux(["start vas-takeback.service"]), FakeHome("ip route replace", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()).starts_with("CHANGE_TAKEN_BACK")
+        assert place_of("systemctl stop vas-takeback-wait.service") == 9999
+        assert std.sys.Fs.exists(ARMED) ?? false
+    }
+}
+
+test "a change that Vas did not finish is taken back when it starts again" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(BACK) ?? ()
+        std.sys.write_text(ARMED, std.json.encode(Armed { id: "x", kind: "routes", time: 1 })) ?? ()
+        finish_left_over() catch { Refused { .. } => { assert false } }
+        assert place_of("systemctl start vas-takeback.service") < place_of("systemctl stop vas-takeback-wait.service")
+        assert !(std.sys.Fs.exists(ARMED) ?? true)
+    }
+}
+
+test "a change that cut something off is not tried again by itself" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip route replace", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()).starts_with("CHANGE_TAKEN_BACK")
+        std.sys.write_text("/calls", "") ?? ()
+        assert try_change(some_ways()).starts_with("CHANGE_TAKEN_BACK")
+        assert place_of("ip route replace") == 9999
+    }
+}
+
+test "a change that Vas did not finish is tried three times in an hour" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all(BACK) ?? ()
+        for _ in 0..3 { remember_taken_back(one_change().id(), "routes", false) catch { Refused { .. } => { assert false } } }
+        assert try_change(some_ways()).starts_with("REPAIR_STOPPED")
+        assert place_of("ip route replace") == 9999
+    }
+}
+
+test "the saved keys of the tunnel are only for root" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        assert try_change(some_ways()) == "done"
+        for name in ["ip", "nft", "wg"] { assert (std.sys.Fs.stat("$BACK/$name")?.mode & 0o077) == 0 }
+    }
+}
+
+test "an error of wg never repeats what wg said" {
+    provide { std.sys.MemFs(), FakeLinux(["wg"]), std.sys.Clock.Test } {
+        let said = try { run("wg", ["syncconf", TUNNEL, "/x"])? } catch { Refused { cause, .. } => cause }
+        assert said == "`wg syncconf` did not work"
+    }
+}
+
+test "without anything to check afterwards nothing is changed" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        assert try_change([]).starts_with("NOT_READY")
+        assert place_of("ip route replace") == 9999
+    }
+}
+
+fn names(p: Present) -> str { std.text.join(ways_of(p, two_others()).map({ w => "${w.name} ${w.address} ${w.device}" }), ", ") }
+
+test "the router, the way in and the other machines are checked, also without a default route" {
+    let p = seen("", "", "", "", "")?
+    assert names(p) == "the router 192.168.77.1 eth0, m2 192.168.77.12 eth0, m3 192.168.77.13 eth0, SSH on 192.168.77.11 192.168.77.11 "
+    p.routes.clear()
+    assert names(p) == "m2 192.168.77.12 eth0, m3 192.168.77.13 eth0, SSH on 192.168.77.11 192.168.77.11 "
+    p.addresses.clear()
+    assert names(p) == ""
+}
+
+test "the way back only touches IPv4" { assert BACK_SERVICE.contains("ExecStart=-ip -4 -force -batch ") }
+
+test "another machine that goes away during a change does not forbid the change for good" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("ip route replace", ["the router"]), std.sys.Clock.Test } {
+        assert try_change(some_ways()).contains("m2")
+        std.sys.write_text("/calls", "") ?? ()
+        assert !try_change(some_ways()).contains("not tried again")
+        assert place_of("ip route replace") != 9999
+    }
+}
+
+test "a reload of systemd cannot delay the way back" {
+    let unit = wait_unit("vas-x-back", 900)
+    assert unit.contains("sleep 900 && systemctl start --no-block vas-x-back.service") && unit.contains("OnFailure=vas-x-back.service") && !unit.contains("[Timer]")
+}
+
+test "another machine is asked for the way in, and tries only the home address of the one that asks" {
+    let w = two_others()
+    let asked = ways_of(all_there()?, w).filter { x => x.from_there }
+    assert asked.len() == 2 && asked.all({ x => x.device == TUNNEL && x.ports.is_empty() })
+    assert asker(w, asked[0].address) == w.others[0].address
+    assert asker(w, "10.42.0.99") == "" && asker(w, w.others[0].address) == ""
+    assert table_text(w).contains("iifname != \"vas-wg\" udp dport { 983, 984 } drop")
+}

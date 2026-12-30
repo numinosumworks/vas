@@ -1,0 +1,124 @@
+namespace proof
+
+// The throwaway test of Vas. It is not a part of the product.
+
+const SPACE: str = "/run/proof"
+const KEY: str = "/etc/proof.key"
+const SAVED: str = "/var/lib/proof.nft"
+
+struct Bad { why: str }
+
+fn call(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Bad } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = 20_000_000_000
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { .. } => fail Bad { why: "$program cannot start" },
+        std.sys.Nonzero { output } => fail Bad { why: "$program ${std.text.join(args, " ")}: ${output.stderr.trim()}" },
+    }
+}
+
+fn save(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { Bad } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { std.sys.IoError { .. } => fail Bad { why: "$path cannot be written" } }
+}
+
+/// Makes the bridge, the tunnel and the table for `range`, such as 10.42.1, and prints the public key.
+fn up(range: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Bad } {
+    save(KEY, call("wg", ["genkey"])?, 0o600)?
+    let _ = call("ip", ["link", "add", "proof0", "type", "bridge"])?
+    let _ = call("ip", ["addr", "add", "$range.1/24", "dev", "proof0"])?
+    let _ = call("ip", ["link", "set", "proof0", "mtu", "1420", "up"])?
+    let _ = call("ip", ["link", "add", "proof-wg", "mtu", "1420", "type", "wireguard"])?
+    let _ = call("wg", ["set", "proof-wg", "listen-port", "51820", "private-key", KEY])?
+    let _ = call("ip", ["addr", "add", "$range.0/32", "dev", "proof-wg"])?
+    let _ = call("ip", ["link", "set", "proof-wg", "up"])?
+    save(SAVED, "table ip proof {}\ndelete table ip proof\ntable ip proof {\n  chain postrouting {\n    type nat hook postrouting priority srcnat;\n    ip saddr $range.0/24 ip daddr != 10.42.0.0/16 masquerade\n  }\n}\n", 0o600)?
+    let _ = call("nft", ["-f", SAVED])?
+    call("wg", ["show", "proof-wg", "public-key"])?.trim().clone()
+}
+
+fn peer(key: str, address: str, range: str) needs { std.sys.Process } fails { Bad } {
+    let _ = call("wg", ["set", "proof-wg", "peer", key.clone(), "endpoint", "$address:51820", "allowed-ips", "$range.0/24"])?
+    let _ = call("ip", ["route", "replace", "$range.0/24", "dev", "proof-wg"])?
+}
+
+@derive(std.Json)
+struct Given { cniVersion: str, range: str = "" }
+
+/// The standard interface for pods, as short as possible.
+fn pod(command: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Bad } {
+    let given = try { std.json.decode<Given>(std.sys.Stdio.read_all_bytes(65536)?.to_str()?)? } catch { _ => fail Bad { why: "the configuration cannot be read" } }
+    let id = std.sys.Env.var("CNI_CONTAINERID") ?? ""
+    let space = std.sys.Env.var("CNI_NETNS") ?? ""
+    let link = std.sys.Env.var("CNI_IFNAME") ?? ""
+    try { std.sys.Fs.make_dir_all(SPACE)? } catch { std.sys.IoError { .. } => fail Bad { why: "no folder" } }
+    let lock = std.sys.Fs.lock_path("$SPACE/lock") catch { std.sys.IoError { .. } => fail Bad { why: "no lock" } }
+    defer lock.release()
+    if command == "VERSION" { return "{\"cniVersion\":\"${given.cniVersion}\",\"supportedVersions\":[\"0.4.0\",\"1.0.0\"]}" }
+    if command == "DEL" {
+        for e in std.sys.Fs.list(SPACE) ?? [] {
+            if e.name == "lock" || (std.sys.Fs.read_text("$SPACE/${e.name}") ?? "") != id { continue }
+            let _ = call("ip", ["link", "del", "pf${e.name}"]) ?? ""
+            std.sys.Fs.remove("$SPACE/${e.name}") ?? ()
+        }
+        return ""
+    }
+    if command != "ADD" { return "" }
+    for n in 2..255 {
+        if std.sys.Fs.exists("$SPACE/$n") ?? true { continue }
+        std.sys.write_text("$SPACE/$n", id) catch { std.sys.IoError { .. } => fail Bad { why: "no address file" } }
+        // `ip -n` wants the name of a network namespace, and Kubernetes gives its path.
+        let parts = space.split("/")
+        let name = parts.get_cloned(parts.len() - 1) ?? ""
+        let address = "${given.range}.$n"
+        let _ = call("ip", ["link", "add", "pf$n", "mtu", "1420", "type", "veth", "peer", "name", link.clone(), "mtu", "1420", "netns", name.clone()])?
+        let _ = call("ip", ["link", "set", "pf$n", "master", "proof0", "up"])?
+        let _ = call("ip", ["link", "set", "pf$n", "type", "bridge_slave", "hairpin", "on"])?
+        let _ = call("ip", ["-n", name.clone(), "addr", "add", "$address/24", "dev", link.clone()])?
+        let _ = call("ip", ["-n", name.clone(), "link", "set", link.clone(), "up"])?
+        let _ = call("ip", ["-n", name, "route", "add", "default", "via", "${given.range}.1"])?
+        return "{\"cniVersion\":\"${given.cniVersion}\",\"interfaces\":[{\"name\":\"$link\",\"sandbox\":\"$space\"}],\"ips\":[{\"address\":\"$address/24\",\"gateway\":\"${given.range}.1\",\"interface\":0}]}"
+    }
+    fail Bad { why: "no address left" }
+}
+
+/// Starts the timer, cuts off the machine, and never comes back.
+fn cut() needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Bad } {
+    save("/etc/systemd/system/proof-back.service", "[Service]\nType=oneshot\nExecStart=/usr/sbin/nft -f $SAVED\n", 0o644)?
+    save("/etc/systemd/system/proof-back.timer", "[Timer]\nOnActiveSec=120\nAccuracySec=1\n", 0o644)?
+    let _ = call("systemctl", ["daemon-reload"])?
+    let _ = call("systemctl", ["start", "proof-back.timer"])?
+    let _ = call("nft", ["add chain ip proof input { type filter hook input priority 0; policy drop; }"])?
+    std.sys.Stdio.write_out("cut\n") ?? ()
+    std.sys.Clock.sleep(std.time.millis(3_600_000))
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    try {
+        if std.sys.Env.var("CNI_COMMAND") is .Some(command) {
+            std.sys.Stdio.write_out(pod(command)?)?
+        } else if args.len() == 2 && args[0] == "up" {
+            std.sys.Stdio.write_out("${up(args[1])?}\n")?
+        } else if args.len() == 4 && args[0] == "peer" {
+            peer(args[1], args[2], args[3])?
+        } else if args.len() == 1 && args[0] == "cut" {
+            cut()?
+        } else {
+            return 2
+        }
+        0
+    } catch {
+        Bad { why } => {
+            std.sys.Stdio.write_out("{\"cniVersion\":\"1.0.0\",\"code\":999,\"msg\":${std.json.encode(why)}}")?
+            1
+        }
+        _ => ?,
+    }
+}

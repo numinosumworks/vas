@@ -1,0 +1,5 @@
+namespace vas
+
+test "the version is JSON" {
+    assert version_json() == "{\"ok\":true,\"name\":\"vas\",\"version\":\"0.1.0\"}"
+}

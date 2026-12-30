@@ -1,0 +1,121 @@
+namespace vas
+
+/// Something that Vas does not do, with a code from docs/errors.md.
+pub struct Refused { code: str, cause: str }
+
+/// A range of addresses, such as 10.42.1.0/24.
+@derive(Copy, std.Eq)
+pub struct Range { first: u32, bits: u32 }
+
+/// Another machine of the cluster, as the owner accepted it.
+@derive(std.Json, std.Eq)
+pub struct Other {
+    name: str,
+    /// Its address on the home network.
+    address: str,
+    /// The addresses of its pods.
+    range: str,
+    /// The public key of its tunnel.
+    key: str,
+}
+
+/// What the network of this machine must look like.
+@derive(std.Json, std.Eq)
+pub struct Wanted {
+    v: u64 = 1,
+    /// The addresses of the pods on this machine.
+    range: str,
+    /// The addresses of all pods.
+    cluster: str,
+    others: Vec<Other> = [],
+}
+
+const MOST_MACHINES: u64 = 50
+
+/// An address, only when it is written in the normal way.
+fn parse_address(text: str) -> Option<u32> {
+    let ip = try { std.sys.Ipv4Addr.parse(text)? } catch { std.Malformed { .. } => return .None }
+    if ip.text() == text { .Some(ip.bits()) } else { .None }
+}
+
+fn address_text(address: u32) -> str { std.sys.Ipv4Addr.from_bits(address).text() }
+
+/// A range, only when it is written in the normal way and has between 2 and 16 million addresses.
+fn parse_range(text: str) -> Option<Range> {
+    let parts = text.split("/")
+    if parts.len() != 2 { return .None }
+    let .Some(first) = parse_address(parts[0]) else { return .None }
+    for bits in 8u32..=30 {
+        if parts[1] != "$bits" { continue }
+        let range = Range { first, bits }
+        return if first % range.size() == 0 { .Some(range) } else { .None }
+    }
+    .None
+}
+
+fn Range.size(r: Range) -> u32 { 1u32 << (32 - r.bits) }
+fn Range.last(r: Range) -> u32 { r.first + (r.size() - 1) }
+fn Range.has(r: Range, address: u32) -> bool { address >= r.first && address <= r.last() }
+fn Range.covers(r: Range, other: Range) -> bool { r.has(other.first) && r.has(other.last()) }
+fn Range.meets(r: Range, other: Range) -> bool { r.has(other.first) || other.has(r.first) }
+fn Range.at(r: Range, n: u32) -> str { address_text(r.first + n) }
+
+fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+
+/// Whether Kubernetes could use this as the name of a machine.
+fn is_machine_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 { return false }
+    for part in name.split(".") {
+        if part.is_empty() || part.len() > 63 { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !is_letter(b) && (b != '-' || i == 0 || i + 1 == part.len()) { return false }
+        }
+    }
+    true
+}
+
+/// Whether this has the form of a key of WireGuard: 32 bytes as base64.
+fn is_key(key: str) -> bool {
+    if key.len() != 44 || key.byte(43) != '=' { return false }
+    for i in 0..43 {
+        let b = key.byte(i)
+        if !(is_letter(b) || (b >= 'A' && b <= 'Z') || b == '+' || b == '/') { return false }
+    }
+    true
+}
+
+/// Whether a device on a home network can have this address.
+fn is_home_address(address: u32) -> bool {
+    let first = address >> 24
+    first != 0 && first != 127 && first < 224 && (address >> 16) != 0xa9fe
+}
+
+fn refuse(cause: str) fails { Refused } { fail Refused { code: "BAD_INPUT", cause: cause.clone() } }
+
+/// Looks at everything that came from outside before any of it becomes an argument of a program.
+fn check_wanted(w: Wanted) fails { Refused } {
+    if w.cluster.contains(":") || w.range.contains(":") { refuse("the cluster asks for IPv6, and Vas has only IPv4")? }
+    let .Some(cluster) = parse_range(w.cluster) else { refuse("the range of all pods is not a range")?; return }
+    let .Some(own) = parse_range(w.range) else { refuse("the range of this machine is not a range")?; return }
+    if !is_home_address(cluster.first) || !is_home_address(cluster.last()) { refuse("pods cannot use the range of all pods")? }
+    if !cluster.covers(own) { refuse("the range of this machine is outside the range of the pods")? }
+    if w.others.len() > MOST_MACHINES { refuse("there are more than $MOST_MACHINES other machines")? }
+    let ranges: Vec<Range> = [own]
+    let used: Vec<str> = []
+    for o in w.others {
+        if !is_machine_name(o.name) { refuse("a machine has a name that is not allowed")? }
+        if !is_key(o.key) { refuse("the key of ${o.name} is not a key of WireGuard")? }
+        let .Some(address) = parse_address(o.address) else { refuse("the address of ${o.name} is not an address")?; return }
+        if !is_home_address(address) { refuse("the address of ${o.name} cannot be on a home network")? }
+        if cluster.has(address) { refuse("the address of ${o.name} is inside the range of the pods")? }
+        let .Some(range) = parse_range(o.range) else { refuse("the range of ${o.name} is not a range")?; return }
+        if !cluster.covers(range) { refuse("the range of ${o.name} is outside the range of the pods")? }
+        if ranges.any({ r => r.meets(range) }) { refuse("the range of ${o.name} and that of another machine overlap")? }
+        ranges.push(range)
+        for one in [o.name.clone(), o.address.clone(), o.key.clone()] {
+            if used.contains(one) { refuse("${o.name} has a name, address or key that is used twice")? }
+            used.push(one.clone())
+        }
+    }
+}

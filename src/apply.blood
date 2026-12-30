@@ -1,0 +1,139 @@
+namespace vas
+
+/// What the network of this machine must look like. A machine can build it without the control server.
+const WANTED: str = "/var/lib/vas/wanted.json"
+/// This file says that the devices with the names of Vas are its own.
+const MADE: str = "/var/lib/vas/made"
+/// Locks are in the folder that only root can open. Anybody who can open a lock file can also hold it.
+const CHANGING: str = "/var/lib/vas/changing"
+
+/// The rules that Vas asked for, and what `nft` made of them. `nft` writes rules in its own way, so
+/// the text alone does not show whether somebody changed them.
+@derive(std.Json)
+struct KnownTable { text: str, listed: str }
+
+/// The key of this machine. It is made here and never leaves this machine.
+fn own_key() -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let path = "$DATA/key"
+    if !there(path) { write_private(path, run("wg", ["genkey"])?)? }
+    (std.sys.Fs.read_text(path) catch { _ => fail Refused { code: "SYSTEM_FAILED", cause: "$path cannot be read" } }).trim().clone()
+}
+
+fn all_ways(p: Present, w: Wanted) -> Vec<Way> needs { std.sys.Fs } {
+    let ways = ways_of(p, w)
+    // Without a way outside the pods nothing is changed at all.
+    if !ways.is_empty() { for one in pod_ways() { ways.push(one.clone()) } }
+    ways
+}
+
+/// The parts of the network that Vas makes, in the order in which it makes them.
+fn all_kinds() -> Vec<str> { ["firewall table", "bridge", "tunnel", "routes"] }
+
+/// What makes one part right, or nothing when it is right already.
+fn needed(kind: str, now: Present, w: Wanted, key: str) -> Option<Change> needs { std.sys.Fs } {
+    let c = Change { kind: kind.clone(), commands: [] }
+    match kind {
+        "firewall table" => {
+            c.content = table_text(w)
+            let known = std.json.decode<KnownTable>(std.sys.Fs.read_text("$DATA/table.json") ?? "") ?? KnownTable { text: "", listed: "" }
+            if now.table == "" || known.text != c.content || known.listed != now.table { c.commands.push(["nft", "-f", "$DATA/table"]) }
+        }
+        "bridge" => c.commands = bridge_commands(now, w),
+        "tunnel" => {
+            c.commands = tunnel_commands(now, w)
+            c.content = tunnel_text(w, "")
+            if !c.commands.is_empty() || !same_tunnel(now.tunnel, tunnel_text(w, key)) { c.commands.push(["wg", "syncconf", TUNNEL, "$DATA/tunnel"]) }
+        }
+        _ => c.commands = route_commands(now, w),
+    }
+    if c.commands.is_empty() { .None } else { .Some(c) }
+}
+
+/// Makes the network of this machine as `w` says. Returns the kinds that were changed. A repair puts
+/// back what was right before, and stops when that does not last.
+fn apply(w: Wanted, is_repair: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    check_wanted(w)?
+    let lock = std.sys.Fs.lock_path(CHANGING) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$CHANGING cannot be used" } }
+    defer lock.release()
+    finish_left_over()?
+    refuse_used_range(look()?, w)?
+    refuse_foreign_device(look()?, there(MADE))?
+    // Written before the first device is made, so that Vas knows its own devices also after a crash.
+    if !there(MADE) { write_private(MADE, "")? }
+    let changed: Vec<str> = []
+    let stopped: Vec<str> = []
+    for kind in all_kinds() {
+        let now = look()?
+        let .Some(c) = needed(kind, now, w, own_key()?) else { continue }
+        // One part that somebody keeps changing does not stop the repair of the others.
+        if is_repair && repairs_of(kind) >= MOST_REPAIRS {
+            stopped.push(kind.clone())
+            continue
+        }
+        if kind == "firewall table" { write_private("$DATA/table", c.content)? }
+        if kind == "tunnel" { write_private("$DATA/tunnel", tunnel_text(w, own_key()?))? }
+        // Linux would refuse the port only in the middle of the change.
+        if kind == "tunnel" && !now.links.any({ l => l.ifname == TUNNEL && l.flags.contains("UP") }) {
+            let user = port_user(TUNNEL_PORT)
+            if user != "" { fail Refused { code: "PORT_IN_USE", cause: "${port_words(TUNNEL_PORT, user)}, so this machine has no tunnel to the others" } }
+        }
+        make_change(c, now, all_ways(now, w))?
+        if kind == "firewall table" { write_private("$DATA/table.json", std.json.encode(KnownTable { text: c.content.clone(), listed: look()?.table }))? }
+        if is_repair { remember_repair(kind)? }
+        changed.push(kind.clone())
+    }
+    let devices = look()?.links.map { l => l.ifname.clone() }
+    let _ = free_left_over(devices)?
+    if !stopped.is_empty() { fail repair_stopped(stopped) }
+    changed
+}
+
+/// How often a repair of one part may be needed in an hour.
+const MOST_REPAIRS: u64 = 3
+/// It is empty after a start of the machine, when everything has to be made again.
+const REPAIRS: str = "/run/vas/repairs.json"
+
+@derive(std.Json)
+struct Repair { kind: str, time: i64 }
+
+fn recent_repairs() -> Vec<Repair> needs { std.sys.Fs, std.sys.Clock } {
+    let now = seconds_up()
+    (std.json.decode<Vec<Repair>>(std.sys.Fs.read_text(REPAIRS) ?? "[]") ?? []).filter { r => now - r.time < HOUR }
+}
+
+fn repairs_of(kind: str) -> u64 needs { std.sys.Fs, std.sys.Clock } { recent_repairs().filter({ r => r.kind == kind }).len() }
+
+fn remember_repair(kind: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let all = recent_repairs()
+    all.push(Repair { kind: kind.clone(), time: seconds_up() })
+    write_private(REPAIRS, std.json.encode(all))?
+}
+
+/// Names the programs that run here and are known to change such rules and devices.
+fn repair_stopped(kinds: Vec<str>) -> Refused needs { std.sys.Process } {
+    let found: Vec<str> = []
+    for unit in ["firewalld", "ufw", "nftables", "NetworkManager", "netfilter-persistent"] {
+        if (run("systemctl", ["is-active", unit.clone()]) ?? "").trim() == "active" { found.push(unit.clone()) }
+    }
+    let who = if found.is_empty() { "Vas cannot see which program does it" } else { "these programs run here and can do that: ${std.text.join(found, ", ")}" }
+    Refused { code: "REPAIR_STOPPED", cause: "something changed the ${std.text.join(kinds, " and the ")} of Vas again after $MOST_REPAIRS repairs in an hour, and $who" }
+}
+
+/// Builds the tunnel to a machine again that answers on the home network and not through the tunnel.
+fn rebuild_tunnel(o: Other, w: Wanted) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    let kind = "tunnel to ${o.name}"
+    if repairs_of(kind) >= MOST_REPAIRS { fail Refused { code: "REPAIR_STOPPED", cause: "the tunnel to ${o.name} was built again $MOST_REPAIRS times in an hour, and it still does not work" } }
+    let lock = std.sys.Fs.lock_path(CHANGING) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$CHANGING cannot be used" } }
+    defer lock.release()
+    finish_left_over()?
+    remember_repair(kind)?
+    let now = look()?
+    make_change(Change { kind, commands: [["wg", "set", TUNNEL, "peer", o.key.clone(), "remove"], ["wg", "syncconf", TUNNEL, "$DATA/tunnel"]] }, now, all_ways(now, w))?
+}
+
+/// Makes the network of this machine as the saved state says.
+pub fn apply_saved() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } fails { Refused } {
+    let text = std.sys.Fs.read_text(WANTED) catch { _ => fail Refused { code: "NOT_READY", cause: "$WANTED cannot be read" } }
+    let w = std.json.decode<Wanted>(text) catch { std.json.Bad { .. } => fail Refused { code: "BAD_INPUT", cause: "$WANTED is not in the form that Vas writes" } }
+    apply(w, false)?
+}

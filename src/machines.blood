@@ -1,0 +1,130 @@
+namespace vas
+
+/// A machine whose key the owner accepted.
+@derive(std.Json, std.Eq)
+struct Machine { name: str, key: str }
+
+/// What the owner decided. It is stored on each machine and not in the cluster, so whoever controls
+/// the cluster cannot add a machine.
+@derive(std.Json, std.Eq)
+struct Accepted {
+    v: u64,
+    /// The name of this machine in the cluster.
+    me: str,
+    /// The addresses of all pods.
+    cluster: str,
+    machines: Vec<Machine> = [],
+}
+
+/// Something that is wrong with one machine. The others keep working.
+@derive(std.Json, std.Eq)
+struct Fault {
+    code: str,
+    machine: str,
+    cause: str,
+    /// The public key that waits for the owner.
+    @std.Json(omit_empty)
+    key: str = "",
+}
+
+/// What the cluster answered: its machines, and the ConfigMaps with their public keys.
+struct ClusterSays { me: str, nodes: str, keys: str }
+
+struct Machines { wanted: Wanted, faults: Vec<Fault> = [] }
+
+@derive(std.Json)
+struct ObjectMeta { name: str, labels: Map<str, str> = Map.new(), annotations: Map<str, str> = Map.new() }
+
+@derive(std.Json)
+struct NodeSpec { podCIDR: str = "" }
+
+@derive(std.Json)
+struct NodeAddress {
+    @std.Json(rename: "type")
+    kind: str,
+    address: str,
+}
+
+@derive(std.Json)
+struct NodeStatus { addresses: Vec<NodeAddress> = [] }
+
+@derive(std.Json)
+struct Node { metadata: ObjectMeta, spec: NodeSpec = NodeSpec {}, status: NodeStatus = NodeStatus {} }
+
+@derive(std.Json)
+struct NodeList { items: Vec<Node> }
+
+@derive(std.Json)
+struct KeyData { key: str = "" }
+
+@derive(std.Json)
+struct KeyMap { metadata: ObjectMeta, data: KeyData = KeyData {} }
+
+@derive(std.Json)
+struct KeyList { items: Vec<KeyMap> }
+
+fn not_ready(cause: str) -> Refused { Refused { code: "NOT_READY", cause: cause.clone() } }
+
+/// Works out which machines belong in the tunnel. Everything in `says` is untrusted.
+fn machines_from(says: ClusterSays, accepted: Accepted, before: Vec<Other>) -> Machines fails { Refused } {
+    let nodes = std.json.decode<NodeList>(says.nodes) catch { std.json.Bad { .. } => fail not_ready("the list of machines cannot be read") }
+    let keys = std.json.decode<KeyList>(says.keys) catch { std.json.Bad { .. } => fail not_ready("the list of keys cannot be read") }
+    let .Some(own) = nodes.items.find({ n => n.metadata.name == says.me }) else { fail not_ready("the cluster does not know this machine") }
+    let wanted = Wanted { range: own.spec.podCIDR.clone(), cluster: accepted.cluster.clone() }
+    check_wanted(wanted) catch { Refused { cause, .. } => fail not_ready("this machine cannot be used: $cause") }
+    let own_address = home_address_of(own)
+    let faults: Vec<Fault> = []
+    let found: Vec<Other> = []
+    for n in nodes.items {
+        let name = n.metadata.name.clone()
+        if name == says.me { continue }
+        if !is_machine_name(name) {
+            faults.push(Fault { code: "BAD_INPUT", machine: "?", cause: "a machine has a name that is not allowed" })
+            continue
+        }
+        let shown = (keys.items.find({ k => k.metadata.name == name }) ?? KeyMap { metadata: ObjectMeta { name: "" } }).data.key.clone()
+        let known = accepted.machines.find({ m => m.name == name })
+        if shown != "" && !is_key(shown) {
+            faults.push(Fault { code: "BAD_INPUT", machine: name.clone(), cause: "its key is not a key of WireGuard" })
+        } else if known is .Some(k) && shown != "" && shown != k.key {
+            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "it has a new key, and Vas keeps using the old one", key: shown.clone() })
+        } else if known.is_none() && shown != "" {
+            faults.push(Fault { code: "MACHINE_NOT_ACCEPTED", machine: name.clone(), cause: "the owner did not accept it yet", key: shown.clone() })
+        } else if known.is_none() {
+            faults.push(Fault { code: "MACHINE_NOT_READY", machine: name.clone(), cause: "Vas on that machine did not share a key yet" })
+        }
+        if known is .Some(k) { found.push(Other { name, address: home_address_of(n), range: n.spec.podCIDR.clone(), key: k.key.clone() }) }
+    }
+    // Machines that did not change come first, so a wrong one cannot take their place.
+    for is_known in [true, false] {
+        for o in found {
+            if before.contains(o) != is_known { continue }
+            let with_it = wanted.clone()
+            with_it.others.push(o.clone())
+            let wrong = if o.address == own_address { "it has the address of this machine" } else { try {
+                check_wanted(with_it)?
+                ""
+            } catch { Refused { cause, .. } => cause } }
+            if wrong == "" { wanted = with_it } else { faults.push(Fault { code: "BAD_INPUT", machine: o.name.clone(), cause: wrong }) }
+        }
+    }
+    // The same order each time, so that an equal answer never looks like a change.
+    wanted.others.sort_by { a, b => a.name.cmp(b.name) }
+    Machines { wanted, faults }
+}
+
+/// The address of a machine on the home network, as the cluster knows it.
+fn home_address_of(n: Node) -> str {
+    for a in n.status.addresses { if a.kind == "InternalIP" && !a.address.contains(":") { return a.address.clone() } }
+    ""
+}
+
+/// Adds a machine, or replaces its key. `key` is what the owner saw in the preview.
+fn accept(a: Accepted, name: str, key: str) -> Accepted fails { Refused } {
+    if !is_machine_name(name) || !is_key(key) { fail Refused { code: "BAD_INPUT", cause: "this is not the name and key of a machine" } }
+    if a.machines.any({ m => m.key == key && m.name != name }) { fail Refused { code: "BAD_INPUT", cause: "another machine has this key" } }
+    let after = Accepted { v: a.v, me: a.me.clone(), cluster: a.cluster.clone(), machines: a.machines.filter { m => m.name != name } }
+    after.machines.push(Machine { name: name.clone(), key: key.clone() })
+    after.machines.sort_by { x, y => x.name.cmp(y.name) }
+    after
+}

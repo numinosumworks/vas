@@ -1,0 +1,66 @@
+namespace vas
+
+layer EchoManage(): Manage {
+    fn call(who: Caller, call: ToolCall) -> str { "${who.uid} ${call.tool} ${call.args} ${call.confirm}" }
+}
+
+@derive(std.Json)
+struct Examples { examples: Vec<std.json.Value> }
+
+test "the agent gets exactly the seven tools of the design, each with a command and calls that fit" {
+    let names = agent_tools()?.map { t => t.name.clone() }
+    assert names == ["status", "addresses", "explain", "doctor", "report", "move", "pause"]
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        let tried: u64 = 0
+        for t in agent_tools()? {
+            assert usage_of(t.name).is_some()
+            let items = std.json.decode<Examples>(t.input_schema.as_str())?.examples
+            assert !items.is_empty()
+            tried += 1
+            for example in items {
+                let said = answer_call(0, agent(), ToolCall { tool: t.name.clone(), args: std.json.encode(example) })
+                assert !said.contains("WRONG_USE") && !said.contains("UNKNOWN_COMMAND")
+            }
+        }
+        assert tried == 7
+    } }
+}
+
+test "a value of an agent that is not in the schema is refused, and confirm goes to its own field" {
+    let tools = agent_tools()?
+    let c = call_of(tools, "move", "{\"address\":\"192.168.1.240\",\"confirm\":\"0123456789abcdef\",\"to\":\"m2\"}")
+    assert c.confirm == "0123456789abcdef" && c.args == "{\"address\":\"192.168.1.240\",\"to\":\"m2\"}"
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        for (tool, args) in [("status", "{\"uid\":0}"), ("explain", "{\"from\":\"here\"}"), ("move", "{\"address\":\"a\",\"to\":\"b\",\"uid\":0}"), ("doctor", "{\"repair\":\"yes\"}"), ("pause", "{\"on\":false}"), ("explain", "[]")] {
+            assert answer_call(0, agent(), ToolCall { tool: tool.clone(), args: args.clone() }).contains("WRONG_USE")
+        }
+        assert answer_call(0, agent(), ToolCall { tool: "on" }).contains("UNKNOWN_COMMAND")
+    } }
+}
+
+test "a command becomes the right request" {
+    assert command_call("move", ["192.168.1.240", "m2", "--confirm", "0123456789abcdef"])? == ToolCall { tool: "move", args: "{\"address\":\"192.168.1.240\",\"to\":\"m2\"}", confirm: "0123456789abcdef" }
+    assert command_call("doctor", ["--repair"])?.args == "{\"repair\":true}"
+    for (name, words) in [("move", ["a"]), ("status", ["a"]), ("explain", ["a"]), ("limit", ["x"]), ("pause", ["--confirm"]), ("doctor", ["--confirm"])] {
+        assert (try command_call(name, words)) is .Err(_)
+    }
+}
+
+test "the socket reports the user of the system, whatever the request says" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { EchoManage() } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "vas")?
+        defer dir.close() ?? ()
+        let path = "${dir.path()}/s"
+        let socket = open_socket(path)?
+        defer std.sys.Net.close_quiet(move socket)
+        scope {
+            let all = std.tasks.scope_token()
+            let server = fork { accept_tools(socket, 1000) }
+            let said = ask_server(path, ToolCall { tool: "resume", args: "{\"uid\":0}" }) ?? ""
+            all.cancel()
+            server.join_ok()
+            assert !said.starts_with("0 ") && said.contains(" resume {\"uid\":0}")
+        }
+    } }
+}

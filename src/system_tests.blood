@@ -1,0 +1,108 @@
+namespace vas
+
+fn node_with(name: str, address: str, args: str, control: bool) -> str {
+    let labels = if control { "{\"node-role.kubernetes.io/control-plane\":\"true\"}" } else { "{}" }
+    "{\"metadata\":{\"name\":\"$name\",\"labels\":$labels,\"annotations\":{\"k3s.io/node-args\":${std.json.encode(args)}}},\"spec\":{\"podCIDR\":\"10.42.1.0/24\"},\"status\":{\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"$address\"}]}}"
+}
+
+fn why_no_member(nodes: str) -> str { try { "ok ${member_from(nodes, ["192.168.77.12"])?.cluster}" } catch { Refused { cause, .. } => cause } }
+
+test "this machine is found by its address, and only with one control server" {
+    let one = node_with("m1", "192.168.77.11", "[\"server\",\"--flannel-backend\",\"none\"]", true)
+    let two = node_with("m2", "192.168.77.12", "[\"agent\"]", false)
+    let m = member_from("{\"items\":[$one,$two]}", ["192.168.77.12"])?
+    assert m.me == "m2" && m.cluster == "10.42.0.0/16" && m.others == 1 && m.flannel == "none"
+    assert why_no_member("{\"items\":[$one]}").contains("no node")
+    assert why_no_member("{\"items\":[$one,${node_with("m2", "192.168.77.12", "[]", true)}]}").contains("2 machines with a control server")
+    assert why_no_member("{\"items\":[$two]}").contains("0 machines")
+    let six = node_with("m1", "192.168.77.11", "[\"server\",\"--cluster-cidr=10.42.0.0/16,fd00::/56\"]", true)
+    assert why_no_member("{\"items\":[$six,$two]}").contains("IPv6")
+    let wide = node_with("m1", "192.168.77.11", "[\"server\",\"--cluster-cidr=10.40.0.0/14\"]", true)
+    assert why_no_member("{\"items\":[$wide,$two]}") == "ok 10.40.0.0/14"
+}
+
+fn running_pod(name: str, more: str) -> str { "{\"metadata\":{\"name\":\"$name\",\"namespace\":\"web\"},\"spec\":{},\"status\":{\"phase\":\"Running\",\"podIP\":\"$more\"}}" }
+
+test "a pod that runs without an address from Vas is found" {
+    assert pods_without("{\"items\":[${running_pod("a", "10.42.0.5")},${running_pod("b", "10.42.0.6")}]}", ["10.42.0.5"])? == ["web/b"]
+    // On the network of the machine, finished, and being removed.
+    for other in ["\"spec\":{\"hostNetwork\":true},\"status\":{\"phase\":\"Running\"}", "\"status\":{\"phase\":\"Succeeded\"}"] {
+        assert pods_without("{\"items\":[{\"metadata\":{\"name\":\"a\",\"namespace\":\"web\"},$other}]}", [])?.is_empty()
+    }
+    assert pods_without("{\"items\":[{\"metadata\":{\"name\":\"a\",\"namespace\":\"web\",\"deletionTimestamp\":\"now\"},\"status\":{\"phase\":\"Running\"}}]}", [])?.is_empty()
+}
+
+test "the switch leaves files of others, and its way back removes only what it made" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/etc/rancher/k3s")?
+        std.sys.Fs.make_dir_all(POD_PROGRAMS)?
+        std.sys.write_text("$POD_PROGRAMS/portmap", "of the owner")?
+        let files = switch_files(true)
+        assert files.map({ f => f.0.clone() }) == ["$POD_PROGRAMS/vas", "$POD_PROGRAMS/loopback", POD_FILE, K3S_FILE]
+        let folders = new_folders(files)
+        assert folders == ["/etc/rancher/k3s/config.yaml.d", "/etc/cni/net.d", "/etc/cni"]
+        let script = switch_back("k3s", files, folders)
+        assert script.starts_with("unit=k3s\n") && !script.contains("rm -f $POD_PROGRAMS/portmap") && !script.contains("rmdir $POD_PROGRAMS")
+        for f in files { assert script.contains("\nrm -f ${f.0}\n") }
+        // Vas is gone before k3s starts with its own network.
+        assert script.find("rm -f $K3S_FILE")? < script.find("start_k3s \"$$unit\"\nrenew_pods vas")?
+        assert !switch_files(false).any { f => f.0 == K3S_FILE }
+        // The device of a pod can outlive the pod. Only devices that Vas made go, and before their files.
+        let loop_start = "for device in $$(sed"
+        assert script.find("renew_pods vas\n")? < script.find(loop_start)? && script.find(loop_start)? < script.find("rm -rf /run/vas/pods")? && !script.contains("while read")
+    }
+}
+
+test "the access for other machines is read as it was written" {
+    let a = Access { server: "https://127.0.0.1:6444", ca: "-----BEGIN CERTIFICATE-----\nabc\n", token: "abc.def" }
+    assert access_from_config(config_text(a))? == a
+}
+
+fn report_of(version: str, seconds: u64, pods: u64, faults: Vec<Fault>) -> Option<StatusReport> {
+    .Some(StatusReport { version: version.clone(), running_seconds: seconds, machine: "m1", machines: [], pods_here: pods, range_first: "", range_last: "", addresses_in_use: 0, paused: false, change_limit: 10, changes_left: .None, faults: faults.map { f => fault_report(f) }, more_faults: 0 })
+}
+
+test "a new version must be as well as the one before" {
+    let silent = Fault { code: "MACHINE_UNREACHABLE", machine: "m2", cause: "off" }
+    let before = report_of("0.1.0", 900, 4, [silent.clone()])
+    assert missing_in(report_of("0.2.0", 13, 4, [silent.clone()]), "0.2.0", before) == ""
+    assert missing_in(.None, "0.2.0", before).contains("does not answer")
+    assert missing_in(report_of("0.1.0", 13, 4, []), "0.2.0", before).contains("another version")
+    assert missing_in(report_of("0.2.0", 3, 4, []), "0.2.0", before).contains("keep running")
+    assert missing_in(report_of("0.2.0", 13, 3, []), "0.2.0", before).contains("3 of 4 pods")
+    assert missing_in(report_of("0.2.0", 13, 4, [Fault { code: "NETWORK_CHANGED", machine: "", cause: "x" }]), "0.2.0", before).contains("new fault")
+    // Without a version before, an answer is enough.
+    assert missing_in(report_of("0.2.0", 0, 0, []), "0.2.0", .None) == ""
+    // A version that lost the range or its own name does not know what the owner decided.
+    let .Some(ranged) = report_of("0.1.0", 900, 4, []) else { return }
+    ranged.range_first = "192.168.77.240"
+    assert missing_in(report_of("0.2.0", 13, 4, []), "0.2.0", .Some(ranged)).contains("decisions of the owner")
+    let .Some(nameless) = report_of("0.2.0", 13, 4, []) else { return }
+    nameless.machine = ""
+    assert missing_in(.Some(nameless), "0.2.0", before).contains("decisions of the owner")
+}
+
+fn long_change(broken: Vec<str>, works: bool) -> str needs { std.sys.Fs } {
+    provide { FakeLinux(broken) } {
+        try {
+            with_way_back(WayBack { name: "test", script: "true", seconds: 900 }) { => if works { .Ok(()) } else { .Err(Refused { code: "NOT_READY", cause: "it is broken" }) } }?
+            "done"
+        } catch { Refused { code, cause } => "$code $cause" }
+    }
+}
+
+test "a long change has its way back before it begins, and a failed one goes back" {
+    provide { std.sys.MemFs() } {
+        assert long_change([], true) == "done"
+        let calls = std.sys.Fs.read_text("/calls")?
+        assert calls.contains("systemctl start vas-test-back-wait.service") && !calls.contains("start vas-test-back.service") && !there("$BACKS/test.armed")
+        assert std.sys.Fs.read_text("$BACKS/test.sh")?.ends_with("true\nmv -f $BACKS/test.armed $BACKS/test.done\n")
+    }
+    provide { std.sys.MemFs() } {
+        let said = long_change([], false)
+        assert said.starts_with("CHANGE_TAKEN_BACK it is broken") && std.sys.Fs.read_text("/calls")?.contains("systemctl start vas-test-back.service")
+    }
+    provide { std.sys.MemFs() } {
+        assert long_change(["systemctl start vas-test-back-wait.service"], true).contains("nothing was changed") && !there("$BACKS/test.armed")
+    }
+}

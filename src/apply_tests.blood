@@ -1,0 +1,36 @@
+namespace vas
+
+fn apply_text(text: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Home } {
+    for folder in [DATA, "/run/vas", UNITS] { std.sys.Fs.make_dir_all(folder) ?? () }
+    std.sys.write_text(WANTED, text) ?? ()
+    try { std.text.join(apply_saved()?, ", ") } catch { Refused { code, cause } => "$code $cause" }
+}
+
+test "an empty machine gets the firewall, the bridge, the tunnel and the routes, each with its own way back" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        assert apply_text(std.json.encode(two_others())) == "firewall table, bridge, tunnel, routes"
+        let starts = calls().filter { c => c == "systemctl start vas-takeback-wait.service" }
+        assert starts.len() == 4
+        assert place_of("nft -f $DATA/table") < place_of("ip link add vas0")
+        assert place_of("wg syncconf vas-wg $DATA/tunnel") != 9999
+        // The key goes to `wg` in a file that only root can read.
+        assert (std.sys.Fs.stat("$DATA/tunnel")?.mode & 0o077) == 0 && (std.sys.Fs.stat("$DATA/key")?.mode & 0o077) == 0
+    }
+}
+
+test "a wanted state that is wrong starts no program" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("", []), std.sys.Clock.Test } {
+        let w = two_others()
+        w.others[0].name = "m2;reboot"
+        assert apply_text(std.json.encode(w)).starts_with("BAD_INPUT")
+        assert apply_text("{").starts_with("BAD_INPUT")
+        assert place_of("systemctl") == 9999 && place_of("nft -f") == 9999
+    }
+}
+
+test "after a change that was taken back, the next kinds are not touched" {
+    provide { std.sys.MemFs(), FakeLinux([]), FakeHome("nft -f", []), std.sys.Clock.Test } {
+        assert apply_text(std.json.encode(two_others())).starts_with("CHANGE_TAKEN_BACK")
+        assert place_of("ip link add vas0") == 9999
+    }
+}

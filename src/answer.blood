@@ -1,0 +1,72 @@
+namespace vas
+
+// The shapes of answers are from Nekyia, src/answer.blood and src/manage.blood, commit 3031ece.
+
+/// What to do next, and the permission it needs: `read`, `operate` or `owner`.
+@derive(std.Json, std.JsonSchema, std.Eq)
+pub struct Step { action: str, needs: str }
+
+/// Something that did not happen, and why. `until` is when it becomes possible, if that is known.
+@derive(std.Json, std.JsonSchema)
+pub struct Failure {
+    v: u64,
+    ok: bool,
+    code: str,
+    cause: str,
+    @std.Json(omit_empty)
+    until: str = "",
+    next: Vec<Step>,
+}
+
+fn failure(code: str, cause: str, next: Vec<Step>) -> str { std.json.encode(Failure { v: 1, ok: false, code: code.clone(), cause: cause.clone(), next: next.clone() }) }
+
+fn refused(why: Refused) -> str { failure(why.code, why.cause, next_for(why.code, "")) }
+
+fn read_step(action: str) -> Step { Step { action: action.clone(), needs: "read" } }
+fn owner_step(action: str) -> Step { Step { action: action.clone(), needs: "owner" } }
+
+/// The first thing to do about a code. `about` is the machine or program that it is about.
+/// docs/errors.md has the same list.
+fn next_for(code: str, about: str) -> Vec<Step> {
+    match code {
+        "MACHINE_UNREACHABLE" => [read_step("explain here ${if about == "" { "MACHINE" } else { about }}")],
+        "MACHINE_NOT_ACCEPTED" => [owner_step("sudo vas accept ${if about == "" { "MACHINE" } else { about }}")],
+        "MACHINE_NOT_READY" => [owner_step("look on that machine whether Vas runs: sudo systemctl status vas")],
+        "NO_ADDRESS_LEFT" => [read_step("addresses"), owner_step("sudo vas range FIRST LAST")],
+        "ADDRESS_IN_USE" => [owner_step("give that device another address, or choose another range with sudo vas range FIRST LAST")],
+        "CHANGE_TAKEN_BACK" => [read_step("doctor")],
+        "REPAIR_STOPPED" => [owner_step("stop the program that changes the network of Vas"), Step { action: "doctor --repair", needs: "operate" }],
+        "NETWORK_CHANGED" | "POD_NOT_CONNECTED" => [Step { action: "doctor --repair", needs: "operate" }],
+        "FORWARDING_OFF" => [owner_step("sudo sysctl -w net.ipv4.ip_forward=1")],
+        "LARGE_PACKETS_LOST" => [owner_step("look for a device between the machines with an MTU below 1500")],
+        "RULES_NOT_ENFORCED" => [owner_step("start k3s without --disable-network-policy")],
+        "PROGRAM_MISSING" => [owner_step("sudo apt install iproute2 nftables wireguard-tools iputils-arping")],
+        "CLUSTER_UNREACHABLE" => [owner_step("look on the machine with the control server whether k3s runs: sudo systemctl status k3s")],
+        "PORT_IN_USE" => [owner_step("stop that program, or give it another port. See the programs with sudo ss -lunp")],
+        "BACKUP_FAILED" => [owner_step("sudo vas backup FOLDER")],
+        "CHANGES_PAUSED" => [owner_step("sudo vas resume")],
+        "PREVIEW_OUTDATED" => [read_step("run the command again without --confirm and look at the new preview")],
+        "NOT_FOUND" | "BAD_INPUT" | "WRONG_USE" => [read_step("status")],
+        "NOT_READY" => [read_step("doctor")],
+        "NOT_INSTALLED" => [owner_step("sudo sh install.sh")],
+        "INSTALL_FAILED" | "UPGRADE_FAILED" => [owner_step("sudo journalctl --unit=vas --lines=50")],
+        "RELEASE_INVALID" => [owner_step("download the release again from the page of Vas")],
+        "NO_VERSION_BEFORE" => [read_step("status")],
+        _ => [read_step("report")],
+    }
+}
+
+/// Writes text so that a shell takes it as one word. From Nekyia, src/expose.blood, commit 3031ece.
+fn shell_word(text: str) -> str {
+    for b in std.bytes.of_str(text) {
+        if !(is_letter(b) || (b >= 'A' && b <= 'Z') || "/._-:".contains(std.text.from_utf8_lossy([b]))) { return "'${text.replace("'", "'\\''")}'" }
+    }
+    if text == "" { "''" } else { text.clone() }
+}
+
+/// Text from outside, so that it cannot control the terminal. From Nekyia, src/expose.blood, commit 3031ece.
+fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,0 +1,73 @@
+namespace vas
+
+const SHARED_1: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+const SHARED_2: str = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+const SHARED_3: str = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+fn node(name: str, address: str, range: str) -> str {
+    "{\"metadata\":{\"name\":\"$name\",\"labels\":{}},\"spec\":{\"podCIDR\":\"$range\"},\"status\":{\"addresses\":[{\"type\":\"Hostname\",\"address\":\"$name\"},{\"type\":\"InternalIP\",\"address\":\"$address\"}]}}"
+}
+fn key_of(name: str, key: str) -> str { "{\"metadata\":{\"name\":\"$name\"},\"data\":{\"key\":\"$key\"}}" }
+fn list_of(items: Vec<str>) -> str { "{\"kind\":\"List\",\"items\":[${std.text.join(items, ",")}]}" }
+
+fn three() -> Vec<str> { [node("m1", "192.168.77.11", "10.42.0.0/24"), node("m2", "192.168.77.12", "10.42.1.0/24"), node("m3", "192.168.77.13", "10.42.2.0/24")] }
+fn owner_took(names: Vec<(str, str)>) -> Accepted {
+    let a = Accepted { v: 1, me: "m1", cluster: "10.42.0.0/16" }
+    for n in names { a.machines.push(Machine { name: n.0.clone(), key: n.1.clone() }) }
+    a
+}
+fn plan_of(nodes: Vec<str>, keys: Vec<str>, accepted: Accepted, before: Vec<Other>) -> Machines fails { Refused } {
+    machines_from(ClusterSays { me: "m1", nodes: list_of(nodes), keys: list_of(keys) }, accepted, before)?
+}
+fn linked(m: Machines) -> str { std.text.join(m.wanted.others.map({ o => "${o.name} ${o.address} ${o.range} ${o.key[..1]}" }), ", ") }
+fn faults(m: Machines) -> str { std.text.join(m.faults.map({ f => "${f.code} ${f.machine}" }), ", ") }
+
+test "accepted machines are connected" {
+    let m = plan_of(three(), [key_of("m2", SHARED_2), key_of("m3", SHARED_3)], owner_took([("m2", SHARED_2), ("m3", SHARED_3)]), [])?
+    assert m.wanted.range == "10.42.0.0/24" && m.wanted.cluster == "10.42.0.0/16"
+    assert linked(m) == "m2 192.168.77.12 10.42.1.0/24 B, m3 192.168.77.13 10.42.2.0/24 C" && faults(m) == ""
+}
+
+test "a machine that the owner did not accept waits" {
+    let m = plan_of(three(), [key_of("m2", SHARED_2), key_of("m3", SHARED_3)], owner_took([("m2", SHARED_2)]), [])?
+    assert linked(m) == "m2 192.168.77.12 10.42.1.0/24 B" && faults(m) == "MACHINE_NOT_ACCEPTED m3"
+}
+
+test "a new key of a known machine is never used, and the old one stays" {
+    let m = plan_of(three(), [key_of("m2", SHARED_3)], owner_took([("m2", SHARED_2)]), [])?
+    assert linked(m) == "m2 192.168.77.12 10.42.1.0/24 B" && faults(m) == "MACHINE_NOT_ACCEPTED m2, MACHINE_NOT_READY m3"
+}
+
+test "one wrong machine is left out and the others keep working" {
+    for wrong in [node("m2", "192.168.77.12", "0.0.0.0/8"), node("m2", "10.42.0.5", "10.42.1.0/24"), node("m2", "192.168.77.12; reboot", "10.42.1.0/24"), node("m2", "192.168.77.12", ""), node("m2", "192.168.77.11", "10.42.1.0/24")] {
+        let m = plan_of([three()[0].clone(), wrong.clone(), three()[2].clone()], [], owner_took([("m2", SHARED_2), ("m3", SHARED_3)]), [])?
+        assert linked(m) == "m3 192.168.77.13 10.42.2.0/24 C" && faults(m) == "BAD_INPUT m2"
+    }
+    let m = plan_of([three()[0].clone(), node("$(reboot)", "192.168.77.12", "10.42.1.0/24")], [], owner_took([]), [])?
+    assert linked(m) == "" && faults(m) == "BAD_INPUT ?"
+}
+
+test "a machine cannot push out one that is already connected" {
+    let a = owner_took([("m2", SHARED_2), ("m3", SHARED_3)])
+    let before = plan_of([three()[0].clone(), three()[2].clone()], [], a, [])?.wanted.others.clone()
+    let m = plan_of([three()[0].clone(), node("m2", "192.168.77.12", "10.42.2.0/24"), three()[2].clone()], [], a, before)?
+    assert linked(m) == "m3 192.168.77.13 10.42.2.0/24 C" && faults(m) == "BAD_INPUT m2"
+}
+
+test "nothing changes when the answer does not name this machine or cannot be read" {
+    for nodes in [list_of([three()[1].clone()]), "{}", "", list_of([node("m1", "192.168.77.11", "10.43.0.0/24")]), list_of([node("m1", "192.168.77.11", "")])] {
+        let code = try {
+            let _ = machines_from(ClusterSays { me: "m1", nodes: nodes.clone(), keys: list_of([]) }, owner_took([]), [])?
+            "used"
+        } catch { Refused { code, .. } => code }
+        assert code == "NOT_READY"
+    }
+}
+
+test "accepting a machine takes exactly the key that the owner saw" {
+    let a = accept(owner_took([("m2", SHARED_2)]), "m2", SHARED_3)?
+    let a = accept(a, "m3", SHARED_1)?
+    assert std.text.join(a.machines.map({ m => "${m.name} ${m.key[..1]}" }), ", ") == "m2 C, m3 A"
+    let twice = try { accept(a, "m4", SHARED_1)?.v } catch { Refused { .. } => 0 }
+    assert twice == 0
+}

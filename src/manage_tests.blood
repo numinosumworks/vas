@@ -1,0 +1,187 @@
+namespace vas
+
+layer NoLog(): Log needs { std.sys.Fs } {
+    fn line(text: str) { std.sys.write_text("/events", "${std.sys.Fs.read_text("/events") ?? ""}$text\n") ?? () }
+    fn change(text: str) -> bool {
+        if there("/full") { return false }
+        std.sys.write_text("$DATA/changes.log", "${std.sys.Fs.read_text("$DATA/changes.log") ?? ""}$text\n") ?? ()
+        true
+    }
+}
+
+fn agent() -> Caller { Caller { uid: 1001, user: "agent" } }
+fn owner() -> Caller { Caller { uid: 0, user: "root" } }
+
+fn ask(who: Caller, tool: str, args: str, confirm: str) -> str needs { Cluster, Home, Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    answer_call(0, who, ToolCall { tool: tool.clone(), args: args.clone(), confirm: confirm.clone() })
+}
+
+/// A small machine: m1 with m2 and m3 in the tunnel, a range and one address that m2 holds.
+fn small_cluster() needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    prepare(owner_took([("m2", KEY_2), ("m3", KEY_3)]))?
+    write_private(WANTED, std.json.encode(two_others()))?
+    write_private(SHARED, std.json.encode(Decision { epoch: 1, first: "192.168.77.240", last: "192.168.77.250" }))?
+    let peers: Vec<Peer> = [Peer { name: "m2", silent: 0, spoke: true, large: true }, Peer { name: "m3", silent: 0, spoke: true, large: true }]
+    write_private(HOMES, std.json.encode(HomeState { first: "192.168.77.240", last: "192.168.77.250", addresses: [Home1 { address: ONE_HOME, service: "web/a", holder: "m2", here: false }], peers }))?
+    write_private(STATE, std.json.encode(State { faults: [Fault { code: "MACHINE_NOT_ACCEPTED", machine: "m4", cause: "new", key: SHARED_2 }] }))?
+}
+
+test "an agent cannot do what only the owner can, and gets the exact command" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        let _ = ask(agent(), "pause", "", "")
+        let before = "${std.sys.Fs.read_text(SHARED)?}${std.sys.Fs.read_text(ACCEPTED)?}"
+        for (tool, args, command) in [("range", "{\"first\":\"192.168.77.2\",\"last\":\"192.168.77.200\"}", "sudo vas range 192.168.77.2 192.168.77.200"), ("accept", "{\"machine\":\"m4\"}", "sudo vas accept m4"), ("resume", "", "sudo vas resume"), ("limit", "{\"changes_an_hour\":99}", "sudo vas limit 99")] {
+            for confirm in ["", "0123456789abcdef", SHARED_2] {
+                let said = ask(agent(), tool, args, confirm)
+                assert said.contains("APPROVAL_NEEDED") && said.contains("\"action\":\"$command\"")
+            }
+        }
+        assert before == "${std.sys.Fs.read_text(SHARED)?}${std.sys.Fs.read_text(ACCEPTED)?}"
+        // A name with signs of a shell stays one word.
+        assert ask(agent(), "accept", "{\"machine\":\"m4; reboot\"}", "").contains("sudo vas accept 'm4; reboot'")
+    } }
+}
+
+test "the owner gets the command of connect as a person types it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
+        let options = tool_options(["--json", "--config", "/tmp/x"])?
+        assert connect_command(options)?.1.contains("\"action\":\"sudo vas connect --config /tmp/x\"")
+    }
+}
+
+test "the owner sees the key before a machine is accepted" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        let seen = std.json.decode<ChangeAnswer>(ask(owner(), "accept", "{\"machine\":\"m4\"}", ""))?
+        assert !seen.changed && std.json.encode(seen.effects).contains(SHARED_2)
+        assert read_accepted()?.machines.len() == 2
+        // Another key waits by now.
+        write_private(STATE, std.json.encode(State { faults: [Fault { code: "MACHINE_NOT_ACCEPTED", machine: "m4", cause: "new", key: SHARED_3 }] }))?
+        assert ask(owner(), "accept", "{\"machine\":\"m4\"}", seen.confirm).contains("PREVIEW_OUTDATED") && read_accepted()?.machines.len() == 2
+        let again = std.json.decode<ChangeAnswer>(ask(owner(), "accept", "{\"machine\":\"m4\"}", ""))?
+        assert std.json.decode<ChangeAnswer>(ask(owner(), "accept", "{\"machine\":\"m4\"}", again.confirm))?.changed
+        assert read_accepted()?.machines.any({ m => m.name == "m4" && m.key == SHARED_3 })
+    } }
+}
+
+test "an emergency stop refuses every change, also of the owner, until the owner lifts it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        // It also works when nothing can be logged.
+        std.sys.write_text("/full", "")?
+        assert ask(agent(), "pause", "", "").contains("\"changed\":true")
+        std.sys.Fs.remove("/full")?
+        assert read_shared().paused && read_shared().epoch == 1 && read_shared().stop == 1 && read_shared().last == "192.168.77.250"
+        for (tool, args) in [("move", "{\"address\":\"$ONE_HOME\",\"to\":\"m3\"}"), ("doctor", "{\"repair\":true}"), ("accept", "{\"machine\":\"m4\"}"), ("range", "{\"first\":\"192.168.77.240\",\"last\":\"192.168.77.241\"}"), ("limit", "{\"changes_an_hour\":3}")] {
+            let said = ask(owner(), tool, args, "")
+            assert said.contains("CHANGES_PAUSED") && said.contains("sudo vas resume")
+        }
+        for tool in ["status", "addresses", "doctor"] { assert ask(agent(), tool, "", "").starts_with("{\"v\":1,\"ok\":true") }
+        assert ask(owner(), "resume", "", "").contains("\"changed\":false") && read_shared().paused
+        assert confirmed("resume", "").contains("\"changed\":true") && !read_shared().paused
+    } }
+}
+
+/// The owner looks at the preview and confirms it.
+fn confirmed(tool: str, args: str) -> str needs { Cluster, Home, Log, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let seen = std.json.decode<ChangeAnswer>(ask(owner(), tool, args, "")) ?? ChangeAnswer { ok: false }
+    ask(owner(), tool, args, seen.confirm)
+}
+
+test "tools make at most the allowed number of changes in an hour" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        assert confirmed("limit", "{\"changes_an_hour\":3}").contains("\"changed\":true")
+        for n in ["0", "101", "\"3\"", "-1"] { assert ask(owner(), "limit", "{\"changes_an_hour\":$n}", "").contains("WRONG_USE") }
+        let count: u64 = 0
+        for _ in 0..5 {
+            let seen = std.json.decode<ChangeAnswer>(ask(agent(), "doctor", "{\"repair\":true}", ""))?
+            let said = ask(agent(), "doctor", "{\"repair\":true}", seen.confirm)
+            if said.contains("CHANGE_LIMIT_REACHED") { count += 1 }
+        }
+        assert count == 2 && changes_left()?.0 == 0
+        std.sys.Clock.sleep(std.time.millis(3_600_001))
+        assert changes_left()?.0 == 3
+    } }
+}
+
+test "moving an address needs a preview, a service that has it and a machine that answers" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        for (address, to, code) in [("192.168.77.241", "m3", "NOT_FOUND"), (ONE_HOME, "m9", "NOT_FOUND"), (ONE_HOME, "../m3", "NOT_FOUND"), ("; ls", "m3", "NOT_FOUND")] {
+            assert ask(agent(), "move", std.json.encode(MoveArgs { address: address.clone(), to: to.clone() }), "").contains(code)
+        }
+        let homes = read_homes()
+        homes.peers[1].silent = 20
+        write_private(HOMES, std.json.encode(homes))?
+        assert ask(agent(), "move", std.json.encode(MoveArgs { address: ONE_HOME, to: "m3" }), "").contains("MACHINE_UNREACHABLE")
+        assert !asked().contains("PUT")
+        // A lease is not enough. Some machine must answer for the address.
+        assert !is_answered(ONE_HOME)
+        std.sys.write_text("/answers", "Unicast reply from $ONE_HOME [52:54:00:77:00:13]  1.0ms\n")?
+        assert is_answered(ONE_HOME)
+    } }
+}
+
+test "a report without names has no name, address or key" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        std.sys.write_text("$DATA/events.log", "${std.json.encode(LogEvent { event: "fault", about: "secret-machine", code: "MACHINE_UNREACHABLE", cause: "secret-machine is away" })}\n{\"event\":\"x\",\"about\":\"y\",\"code\":\"rm -rf\"}\n")?
+        write_private("$DATA/key", "PRIVATE-KEY")?
+        let hidden = ask(agent(), "report", "", "")
+        for word in ["secret-machine", "192.168", "10.42", "m4", SHARED_2, KEY_2, "PRIVATE-KEY", "rm -rf"] { assert !hidden.contains(word) }
+        let shown = ask(agent(), "report", "{\"with_names\":true}", "")
+        assert shown.contains("secret-machine") && !shown.contains(SHARED_2) && !shown.contains("PRIVATE-KEY")
+    } }
+}
+
+test "a repair that does not last stops after three times, and doctor allows it again" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        for _ in 0..3 { assert apply(two_others(), true)?.contains("bridge") }
+        let many = calls().filter({ c => c.contains("link add vas0") }).len()
+        let said = try {
+            let _ = apply(two_others(), true)?
+            ""
+        } catch { Refused { code, .. } => code }
+        assert said == "REPAIR_STOPPED" && calls().filter({ c => c.contains("link add vas0") }).len() == many
+        // A change that the cluster asks for is not a repair.
+        assert apply(two_others(), false)?.contains("bridge")
+        let seen = std.json.decode<ChangeAnswer>(ask(agent(), "doctor", "{\"repair\":true}", ""))?
+        assert ask(agent(), "doctor", "{\"repair\":true}", seen.confirm).contains("\"changed\":true")
+        assert repairs_of("bridge") == 1
+    } }
+}
+
+test "a machine says when large messages do not come back, and cuts the words of others short" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        let h = start_homes("192.168.77.240")?
+        let now = std.sys.Clock.now()
+        let large = std.text.repeat("x", LARGE)
+        let said = std.json.decode<Talk>(h.hear("m2", std.json.encode(Talk { shared: Decision {}, large: large.clone() }), now))?
+        assert said.is_answer && said.large == large
+        // An answer is never answered, and one that is too large gets no large answer.
+        assert h.hear("m2", std.json.encode(said), now) == ""
+        assert !h.hear("m2", std.json.encode(Talk { shared: Decision {}, large: std.text.repeat("x", LARGE + 1) }), now).contains("xxxx")
+        let checks: Vec<Check> = []
+        for _ in 0..500 { checks.push(Check { step: "s", code: "C", about: "a", cause: "${std.text.repeat("y", 5000)}\n" }) }
+        let _ = h.hear("m3", std.json.encode(Talk { shared: Decision {}, checks }), now)
+        let peers = h.peers(two_others(), now + 60 * A_SECOND)
+        assert peers[1].checks.len() == MOST_CHECKS && peers[1].checks[0].cause.len() == 300 && peers[1].silent == 60
+        assert !h.peers(two_others(), now + 60 * A_SECOND)[1].large && h.peers(two_others(), now)[0].large
+    }
+}
+
+fn started_with(args: str) -> str { "{\"items\":[{\"metadata\":{\"name\":\"m1\",\"annotations\":{\"k3s.io/node-args\":${std.json.encode(args)}}}}]}" }
+
+test "rules between pods are only reported when nothing enforces them" {
+    let rules = "{\"items\":[{\"metadata\":{\"name\":\"deny\",\"namespace\":\"web\"}}]}"
+    assert rules_not_enforced(started_with("[\"server\"]"), rules) == ""
+    assert rules_not_enforced(started_with("[\"server\",\"--disable-network-policy\",\"false\"]"), rules) == ""
+    assert rules_not_enforced(started_with("[\"server\",\"--disable-network-policy\"]"), rules).contains("web/deny")
+    assert rules_not_enforced(started_with("[\"server\",\"--disable-network-policy\",\"true\"]"), rules).contains("web/deny")
+    // Without k3s, nobody says that somebody enforces them.
+    assert rules_not_enforced("{\"items\":[{\"metadata\":{\"name\":\"m1\"}}]}", rules).contains("web/deny")
+    assert rules_not_enforced(started_with("[\"server\",\"--disable-network-policy\"]"), "{\"items\":[]}") == ""
+}

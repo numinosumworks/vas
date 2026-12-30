@@ -1,0 +1,156 @@
+namespace vas
+
+/// How many pods are asked after a change.
+const PODS_ASKED: u64 = 5
+const THE_PODS: str = "the pods"
+
+/// Whether a connection to this address gets any answer, also a refusal.
+fn answers_connection(address: str, port: u16) -> bool needs { std.sys.Net } {
+    let ip = try { std.sys.Ipv4Addr.parse(address)? } catch { std.Malformed { .. } => return false }
+    let tried = try std.sys.Net.connect(.V4 { ip, port }, .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+    match move tried {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        }
+        // Linux says 111 for a refused connection.
+        .Err(e) => e.kind is .Other { code: 111 },
+    }
+}
+
+const ROUTER: str = "the router"
+
+/// The router, from the route that leads everywhere.
+fn router_of(p: Present) -> Option<Way> {
+    for r in p.routes {
+        if r.dst == "default" && parse_address(r.gateway).is_some() && is_device(r.dev) { return .Some(Way { name: ROUTER, address: r.gateway.clone(), device: r.dev.clone() }) }
+    }
+    .None
+}
+
+/// An address of this machine, and the device that has it. Those of Vas itself do not count.
+struct OwnAddress { device: str, address: str, bits: u32 }
+
+fn own_addresses(p: Present) -> Vec<OwnAddress> {
+    let found: Vec<OwnAddress> = []
+    for a in p.addresses {
+        if a.ifname == BRIDGE || a.ifname == TUNNEL || !is_device(a.ifname) { continue }
+        for i in a.addr_info {
+            let .Some(address) = parse_address(i.local) else { continue }
+            if is_home_address(address) && i.prefixlen >= 8 && i.prefixlen <= 30 { found.push(OwnAddress { device: a.ifname.clone(), address: i.local.clone(), bits: i.prefixlen.to_u32() }) }
+        }
+    }
+    found
+}
+
+/// The own address in the same network as `other`.
+fn own_beside(p: Present, other: str) -> Option<OwnAddress> {
+    let .Some(there) = parse_address(other) else { return .None }
+    for own in own_addresses(p) {
+        let .Some(here) = parse_address(own.address) else { continue }
+        if (here >> (32 - own.bits)) == (there >> (32 - own.bits)) { return .Some(own.clone()) }
+    }
+    .None
+}
+
+/// Everything outside the pods that must still work after a change: the router, the way in, the other
+/// machines, and the tunnel to each of them.
+fn ways_of(p: Present, w: Wanted) -> Vec<Way> {
+    let ways: Vec<Way> = []
+    let inside: Vec<str> = []
+    if router_of(p) is .Some(router) {
+        if own_beside(p, router.address) is .Some(own) { inside.push(own.address.clone()) }
+        ways.push(router)
+    }
+    for o in w.others {
+        if own_beside(p, o.address) is .Some(own) {
+            if p.has_device(TUNNEL, "wireguard") && parse_range(o.range) is .Some(range) { ways.push(Way { name: "SSH here, seen from ${o.name}", address: range.at(1), device: TUNNEL, ports: [], from_there: true }) }
+            if !inside.contains(own.address) { inside.push(own.address.clone()) }
+            ways.push(Way { name: o.name.clone(), address: o.address.clone(), device: own.device.clone() })
+        }
+        if p.has_device(TUNNEL, "wireguard") && parse_range(o.range) is .Some(range) { ways.push(Way { name: "the tunnel to ${o.name}", address: range.at(1), device: TUNNEL }) }
+    }
+    if inside.is_empty() { for own in own_addresses(p) { inside.push(own.address.clone()) } }
+    for address in inside { ways.push(Way { name: "SSH on $address", address: address.clone(), device: "" }) }
+    ways
+}
+
+/// Some pods of this machine, which must still answer. Any of them is enough, because a pod can also
+/// end by itself.
+fn pod_ways() -> Vec<Way> needs { std.sys.Fs } {
+    let ways: Vec<Way> = []
+    for (address, h) in holders() ?? [] {
+        if h.device != "" && ways.len() < PODS_ASKED { ways.push(Way { name: THE_PODS, address: address.clone(), device: BRIDGE, ports: [] }) }
+    }
+    ways
+}
+
+/// Asks on the real home network, for all ways at the same time: one that gives no answer takes some seconds.
+pub layer Home.Real: Home needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    fn answering(ways: Vec<Way>) -> Vec<str> {
+        let found: Vec<str> = []
+        let answers = std.tasks.par_map(ways, { w => answers_of(w) })
+        for names in answers { for n in names { if !found.contains(n) { found.push(n.clone()) } } }
+        found
+    }
+}
+
+fn answers_of(w: Way) -> Vec<str> needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let found: Vec<str> = []
+    if w.from_there { return if (try asks_there(w.address)) is .Ok(yes) && yes { [w.name.clone()] } else { [] } }
+    if w.device == "" { return if answers_connection(w.address, 22) { [w.name.clone()] } else { [] } }
+    // `arping` finds a device behind a firewall. A connection finds a rule that blocks this machine.
+    // A tunnel has no such answers, so there only a connection counts.
+    let way = run("ip", ["-4", "route", "get", w.address.clone()]) ?? ""
+    if w.device != TUNNEL && way.contains(" dev ${w.device} ") && (run("arping", ["-c", "1", "-w", "2", "-I", w.device.clone(), w.address.clone()]) ?? "") != "" { found.push(w.name.clone()) }
+    for port in w.ports {
+        if answers_connection(w.address, port) {
+            found.push("${w.name}, port $port")
+            break
+        }
+    }
+    found
+}
+
+/// A connection from this machine to itself does not show that somebody else can get in. So the Vas on
+/// another machine tries it. The question has no content: the other side knows from the tunnel who asks,
+/// and tries only the home address that it knows for that machine.
+const WAY_IN_PORT: u16 = 984
+const YES: str = "yes"
+
+fn asks_there(address: str) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr.from_bits(parse_address(address) ?? 0)
+    let socket = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr.from_bits(0), port: 0 })?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    let _ = std.sys.Net.send_to(socket, .V4 { ip, port: WAY_IN_PORT }, std.bytes.of_str("?"))?
+    // The other side waits one second for SSH.
+    let end = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(20))
+        let bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(socket, mut bytes, 16) catch { std.sys.IoError { .. } => continue }
+        if info.addr == (.V4 { ip, port: WAY_IN_PORT }) { return (bytes.to_str() ?? "") == YES }
+    }
+    false
+}
+
+/// The home address of the machine that has `from` in the tunnel, or nothing.
+fn asker(w: Wanted, from: str) -> str {
+    for o in w.others { if parse_range(o.range) is .Some(r) && r.at(1) == from { return o.address.clone() } }
+    ""
+}
+
+/// Tries SSH on other machines when they ask for it.
+fn answer_ways_in() needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.bind_udp(.V4 { ip: std.sys.Ipv4Addr.from_bits(0), port: WAY_IN_PORT })?
+    defer std.sys.Net.close_quiet(move socket)
+    while true {
+        let bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(socket, mut bytes, 16)?
+        let .V4 { ip, port } = info.addr else { continue }
+        let home = asker(saved_wanted() ?? Wanted { range: "", cluster: "" }, ip.text())
+        if home == "" { continue }
+        let _ = std.sys.Net.send_to(socket, .V4 { ip, port }, std.bytes.of_str(if answers_connection(home, 22) { YES } else { "no" })) ?? 0
+    }
+}

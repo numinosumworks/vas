@@ -1,0 +1,149 @@
+namespace vas
+
+const PLACE: str = "/safe/one"
+
+fn decided(first: str, last: str, limit: u64) -> Decision { Decision { epoch: 7, first: first.clone(), last: last.clone(), limit } }
+
+/// An installed machine m1 with these decisions, and a backup with others.
+fn with_backup(b: Backup) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for folder in [DATA, "/run/vas", "/usr/local/bin", "/etc/systemd/system", PLACE] { std.sys.Fs.make_dir_all(folder)? }
+    for file in [PROGRAM, UNIT] { std.sys.write_text(file, "x")? }
+    write_private(ACCEPTED, std.json.encode(owner_took([("m2", SHARED_2)])))?
+    write_private(SHARED, std.json.encode(decided("192.168.77.240", "192.168.77.250", 10)))?
+    write_private("$DATA/key", "the secret key")?
+    write_private(ACCESS, "the secret token")?
+    write_private("$PLACE/$BACKUP_FILE", std.json.encode(b))?
+}
+
+fn backup_of(accepted: Accepted, decision: Decision) -> Backup { Backup { v: 1, version: "0.1.0", time: "2026-12-29T18:00:00Z", decision: decision.clone(), accepted: accepted.clone() } }
+
+fn restored(confirm: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    try { restore_decisions(PLACE, confirm)? } catch { Refused { code, cause } => "$code $cause" }
+}
+
+test "a backup holds the decisions and nothing that is secret" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
+        with_backup(backup_of(owner_took([]), decided("", "", 10)))?
+        let time = std.time.format_rfc3339(std.sys.Clock.wall())
+        let place = "/safe/vas-backup-${time.replace(":", "-")[0..19]}Z"
+        let said = try { backup_decisions("/safe")? } catch { Refused { cause, .. } => cause }
+        assert calls().contains("install -d -m 0700 $place")
+        assert said.contains(place)
+        let text = std.sys.Fs.read_text("$place/$BACKUP_FILE")?
+        assert text.contains("192.168.77.240") && text.contains(SHARED_2) && !text.contains("secret")
+        assert !std.text.join(calls(), "\n").contains("$DATA/key") && !std.text.join(calls(), "\n").contains(ACCESS)
+    }
+}
+
+test "a restore shows what changes, and does exactly that" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks, FakeLinux([]) } {
+        with_backup(backup_of(owner_took([("m3", SHARED_3)]), decided("192.168.77.240", "192.168.77.244", 25)))?
+        let before = std.sys.Fs.read_text(SHARED)?
+        let seen = std.json.decode<ChangeAnswer>(restored(""))?
+        let lines = std.text.join((seen.effects ?? Effects { action: "", target: "", lines: [] }).lines, "\n")
+        assert !seen.changed && lines.contains("m3 becomes") && lines.contains(SHARED_3) && lines.contains("m2 is no part") && lines.contains("192.168.77.244") && lines.contains("25 changes")
+        assert before == std.sys.Fs.read_text(SHARED)? && restored("0000000000000000").contains("PREVIEW_OUTDATED")
+        // Whoever changes the backup after the preview gets nothing.
+        write_private("$PLACE/$BACKUP_FILE", std.json.encode(backup_of(owner_took([("m3", SHARED_2)]), decided("192.168.77.240", "192.168.77.244", 25))))?
+        assert restored(seen.confirm).contains("PREVIEW_OUTDATED")
+        write_private("$PLACE/$BACKUP_FILE", std.json.encode(backup_of(owner_took([("m3", SHARED_3)]), decided("192.168.77.240", "192.168.77.244", 25))))?
+        assert std.json.decode<ChangeAnswer>(restored(seen.confirm))?.changed
+        let now = read_shared()
+        // Newer than every decision before, so the other machines take it too.
+        assert now.epoch == 8 && now.last == "192.168.77.244" && now.limit == 25 && !now.paused
+        assert read_accepted()? == owner_took([("m3", SHARED_3)])
+        assert !std.json.decode<ChangeAnswer>(restored(""))?.changed && read_shared() == now
+    }
+}
+
+test "a restore follows the same rules as the commands of the owner" {
+    let same = decided("192.168.77.240", "192.168.77.250", 10)
+    let other = owner_took([])
+    other.me = "m9"
+    let bad_name = owner_took([])
+    bad_name.machines.push(Machine { name: "m2; reboot", key: SHARED_2 })
+    let bad_key = owner_took([])
+    bad_key.machines.push(Machine { name: "m2", key: "not a key" })
+    let none = decided("192.168.77.240", "192.168.77.250", 0)
+    let cases: Vec<(Backup, str)> = [
+        (backup_of(other, same), "BACKUP_FAILED"),
+        (backup_of(bad_name, same), "BAD_INPUT"),
+        (backup_of(bad_key, same), "BAD_INPUT"),
+        (backup_of(owner_took([]), none), "BACKUP_FAILED"),
+        (backup_of(owner_took([]), decided("", "", 10)), "BACKUP_FAILED"),
+        // The router and another machine.
+        (backup_of(owner_took([]), decided("192.168.77.1", "192.168.77.9", 10)), "BAD_INPUT"),
+        (backup_of(owner_took([]), decided("8.8.8.1", "8.8.8.9", 10)), "BAD_INPUT"),
+    ]
+    for (b, code) in cases { provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks, FakeLinux([]) } {
+        with_backup(b)?
+        let before = "${std.sys.Fs.read_text(SHARED)?}${std.sys.Fs.read_text(ACCEPTED)?}"
+        let said = restored("")
+        assert said.starts_with(code)
+        assert before == "${std.sys.Fs.read_text(SHARED)?}${std.sys.Fs.read_text(ACCEPTED)?}"
+    } }
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks, FakeLinux([]) } {
+        with_backup(backup_of(owner_took([]), same))?
+        write_private("$PLACE/$BACKUP_FILE", "{}")?
+        assert restored("").starts_with("BACKUP_FAILED")
+        let stopped = read_shared()
+        stopped.paused = true
+        write_private(SHARED, std.json.encode(stopped))?
+        assert restored("").starts_with("CHANGES_PAUSED")
+    }
+}
+
+fn ports_say() -> str needs { std.sys.Process } { try { { check_ports()? }; "free" } catch { Refused { code, cause } => "$code $cause" } }
+
+test "a port that another program uses is named, and the one of Vas is fine" {
+    provide { std.sys.MemFs(), FakeLinux([]) } {
+        assert ports_say() == "free"
+        std.sys.write_text("/port-983", "UNCONN 0 0 0.0.0.0:983 0.0.0.0:* users:((\"vas\",pid=7,fd=9))\n")?
+        assert ports_say() == "free"
+        std.sys.write_text("/port-51830", "UNCONN 0 0 0.0.0.0:51830 0.0.0.0:* users:((\"python3\",pid=8,fd=3))\n")?
+        let said = ports_say()
+        assert said.starts_with("PORT_IN_USE") && said.contains("python3") && said.contains("51830")
+        // A port that Linux itself uses has no program.
+        std.sys.write_text("/port-51830", "UNCONN 0 0 0.0.0.0:51830 0.0.0.0:*\n")?
+        assert ports_say().contains("WireGuard")
+    }
+}
+
+test "the tunnel is not even tried while another program has its port" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        std.sys.write_text("/port-51830", "UNCONN 0 0 0.0.0.0:51830 0.0.0.0:* users:((\"python3\",pid=8,fd=3))\n")?
+        let s = one_round()
+        assert s.faults.any { f => f.code == "PORT_IN_USE" && f.cause.contains("python3") }
+        assert place_of("add vas0") < 9999 && place_of("add vas-wg") == 9999
+        // It tries again by itself.
+        std.sys.Fs.remove("/port-51830")?
+        assert !one_round().faults.any { f => f.code == "PORT_IN_USE" }
+        assert place_of("add vas-wg") < 9999
+    } }
+}
+
+test "every write to the cluster is signed, and reading is not" {
+    assert path_of("PATCH", "/api/v1/x/status") == "/api/v1/x/status?fieldManager=vas"
+    assert path_of("GET", "/api/v1/x?a=b") == "/api/v1/x?a=b"
+    assert NEXT.starts_with("numinosumworks.github.io/") && ACCOUNT.contains("kind: ClusterRole")
+}
+
+test "without a file, connect needs the control server on this machine" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux(["systemctl cat k3s.service"]) } {
+        std.sys.Fs.make_dir_all("/proc/self")?
+        std.sys.write_text("/proc/self/status", "Uid:\t0\t0\t0\t0\n")?
+        let (code, said) = connect_command(tool_options([])?)?
+        assert code == 2 && said.contains("NOT_READY") && said.contains("--config FILE")
+    }
+}
+
+test "only doctor with faults ends with status 1" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog(), std.tasks.PoolTasks } {
+        small_cluster()?
+        let explained = ask(owner(), "explain", "{\"from\":\"here\",\"to\":\"m2\"}", "")
+        assert !std.json.decode<Explanation>(explained)?.works && status_of(explained) == 0
+        let found = ask(owner(), "doctor", "", "")
+        assert !std.json.decode<HealthReport>(found)?.healthy && status_of(found) == 1
+    } }
+}

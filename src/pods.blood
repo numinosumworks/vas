@@ -1,0 +1,263 @@
+namespace vas
+
+// The standard interface between Kubernetes and a pod network: https://www.cni.dev/docs/spec/
+
+/// One file for each address that a pod has. `/run` is empty after a restart, and so are the pods.
+const PODS: str = "/run/vas/pods"
+const PODS_LOCK: str = "/var/lib/vas/pods.lock"
+const LAST_GIVEN: str = "/run/vas/last"
+/// A pod that is just starting has an address before it has a device.
+const YOUNG_SECONDS: i64 = 60
+
+fn versions() -> Vec<str> { ["0.3.1", "0.4.0", "1.0.0", "1.1.0"] }
+
+/// What Kubernetes asks: the variables of the call, and its text.
+pub struct Call { command: str, id: str, netns: str, device: str, text: str, args: str = "" }
+
+/// An answer that is not good, with a number from the standard.
+pub struct PodFault { code: u64, msg: str }
+
+@derive(std.Json)
+struct Attachment { containerID: str = "", ifname: str = "" }
+
+@derive(std.Json)
+struct Asked { cniVersion: str = "", @std.Json(rename: "cni.dev/valid-attachments") valid: Option<Vec<Attachment>> = .None }
+
+@derive(std.Json)
+struct PodDevice { name: str, sandbox: str }
+@derive(std.Json)
+struct PodAddress {
+    /// Versions before 1.0.0 want to know that this is IPv4.
+    @std.Json(omit_empty)
+    version: str,
+    address: str,
+    gateway: str,
+    interface: u64,
+}
+@derive(std.Json)
+struct PodRoute { dst: str }
+@derive(std.Json)
+struct Connected { cniVersion: str, interfaces: Vec<PodDevice>, ips: Vec<PodAddress>, routes: Vec<PodRoute> }
+@derive(std.Json)
+struct Versions { cniVersion: str, supportedVersions: Vec<str> }
+
+/// Who has an address.
+@derive(std.Json)
+pub struct Holder {
+    id: str,
+    ifname: str,
+    device: str,
+    time: i64,
+    /// The network namespace of the pod, and its name in the cluster. Only `explain` needs them.
+    space: str = "",
+    name: str = "",
+}
+
+/// The name of the device of a pod on this machine.
+fn device_of(id: str, ifname: str) -> str { "vas${sha256_hex("$id $ifname")[..11]}" }
+
+/// Whether a text has only letters, digits and a few signs, and does not start with a sign.
+fn is_plain(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let letter = is_letter(b) || (b >= 'A' && b <= 'Z')
+        if !letter && (i == 0 || (b != '-' && b != '_' && b != '.')) { return false }
+    }
+    true
+}
+
+fn wrong_input(what: str) -> PodFault { PodFault { code: 4, msg: "BAD_INPUT: $what is missing or not in the right form" } }
+
+/// The name of the pod, such as `web/shop-1`, from what Kubernetes adds to a call.
+fn pod_name_of(args: str) -> str {
+    let space = ""
+    let name = ""
+    for part in args.split(";") {
+        if part.starts_with("K8S_POD_NAMESPACE=") { space = part[18..].clone() }
+        if part.starts_with("K8S_POD_NAME=") { name = part[13..].clone() }
+    }
+    if is_machine_name(space) && is_machine_name(name) { "$space/$name" } else { "" }
+}
+
+/// The name of a network namespace. `ip` looks for it in /run/netns, where Kubernetes puts it.
+fn namespace_of(path: str) -> str fails { PodFault } {
+    for folder in ["/var/run/netns/", "/run/netns/"] {
+        if path.starts_with(folder) && is_plain(path[folder.len()..], 100) { return path[folder.len()..].clone() }
+    }
+    fail wrong_input("CNI_NETNS")
+}
+
+/// Answers one call of Kubernetes. An empty text is a good answer without content.
+pub fn pod_call(c: Call) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { PodFault } {
+    let asked = std.json.decode<Asked>(c.text) catch { std.json.Bad { .. } => fail PodFault { code: 6, msg: "BAD_INPUT: the settings are not JSON" } }
+    if c.command == "VERSION" { return std.json.encode(Versions { cniVersion: "1.1.0", supportedVersions: versions() }) }
+    if !versions().contains(asked.cniVersion) { fail PodFault { code: 1, msg: "BAD_INPUT: this version of the interface is not supported" } }
+    if c.command == "ADD" || c.command == "DEL" || c.command == "CHECK" {
+        if !is_plain(c.id, 128) { fail wrong_input("CNI_CONTAINERID") }
+        if !is_plain(c.device, 15) { fail wrong_input("CNI_IFNAME") }
+    }
+    try {
+        match c.command {
+            "ADD" => connect_pod(c, asked.cniVersion)?,
+            "DEL" => {
+                disconnect_pod(c.id, c.device)?
+                ""
+            }
+            "CHECK" => {
+                check_pod(c)?
+                ""
+            }
+            "GC" => {
+                let .Some(valid) = asked.valid else { fail PodFault { code: 7, msg: "BAD_INPUT: the list of pods that must stay is missing" } }
+                keep_only(valid)?
+                ""
+            }
+            "STATUS" => {
+                let _ = pod_range()?
+                ""
+            }
+            _ => fail wrong_input("CNI_COMMAND"),
+        }
+    } catch {
+        // 50 is the number of the standard for "not ready", 11 for "try again later".
+        Refused { code, cause } => fail PodFault { code: if code == "NOT_READY" { 50 } else { 11 }, msg: "$code: $cause" },
+        PodFault { code, msg } => fail PodFault { code, msg },
+    }
+}
+
+fn broken_folder() -> Refused { Refused { code: "SYSTEM_FAILED", cause: "the folder /run/vas or /var/lib/vas cannot be used" } }
+
+/// The range for the pods of this machine. It works without the service.
+fn pod_range() -> Range needs { std.sys.Fs } fails { Refused } {
+    let text = std.sys.Fs.read_text(WANTED) catch { _ => fail Refused { code: "NOT_READY", cause: "Vas does not know the range of this machine yet" } }
+    let w = std.json.decode<Wanted>(text) catch { std.json.Bad { .. } => fail Refused { code: "NOT_READY", cause: "$WANTED is not in the form that Vas writes" } }
+    let .Some(range) = parse_range(w.range) else { fail Refused { code: "NOT_READY", cause: "the range of this machine is not a range" } }
+    range
+}
+
+fn pods_lock() -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Refused } {
+    try {
+        std.sys.Fs.make_dir_all(PODS)?
+        std.sys.Fs.lock_path(PODS_LOCK)?
+    } catch { std.sys.IoError { .. } => fail broken_folder() }
+}
+
+/// Every address in use, and who has it.
+pub fn holders() -> Vec<(str, Holder)> needs { std.sys.Fs } fails { Refused } {
+    let found: Vec<(str, Holder)> = []
+    if !there(PODS) { return found }
+    for e in std.sys.Fs.list(PODS) catch { std.sys.IoError { .. } => fail broken_folder() } {
+        if parse_address(e.name).is_none() { continue }
+        // A file that was cut off by a crash still keeps its address, but has no pod.
+        let h = std.json.decode<Holder>(std.sys.Fs.read_text("$PODS/${e.name}") ?? "") ?? Holder { id: "", ifname: "", device: "", time: 0 }
+        found.push((e.name.clone(), h))
+    }
+    found
+}
+
+/// Seconds since this machine started. Unlike the time of day this never jumps, and `/run` is empty
+/// after a start.
+fn seconds_up() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000_000).to_i64() }
+
+/// Chooses an address and writes down who has it. The search begins after the last one that was given.
+fn take_address(range: Range, c: Call, space: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let lock = pods_lock()?
+    defer lock.release()
+    let used = holders()?
+    if used.any({ u => u.1.id == c.id && u.1.ifname == c.device }) { fail Refused { code: "BAD_INPUT", cause: "this pod already has an address" } }
+    // Not the address of the tunnel, that of the bridge, or the last one.
+    let many = range.size() - 3
+    let last = parse_address(std.sys.Fs.read_text(LAST_GIVEN) ?? "") ?? 0
+    let start = if range.has(last) && last >= range.first + 2 { last - range.first - 1 } else { 0 }
+    for step in 0..many {
+        let address = range.at(2 + (start + step) % many)
+        if used.any({ u => u.0 == address }) { continue }
+        let holder = Holder { id: c.id.clone(), ifname: c.device.clone(), device: device_of(c.id, c.device), time: seconds_up(), space: space.clone(), name: pod_name_of(c.args) }
+        try {
+            std.sys.write_text("$PODS/$address", std.json.encode(holder))?
+            std.sys.write_text(LAST_GIVEN, address)?
+        } catch { std.sys.IoError { .. } => fail broken_folder() }
+        return address
+    }
+    fail Refused { code: "NO_ADDRESS_LEFT", cause: "all $many addresses for pods on this machine are in use" }
+}
+
+fn connect_pod(c: Call, version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, PodFault } {
+    let space = namespace_of(c.netns)?
+    let range = pod_range()?
+    let address = take_address(range, c, space)?
+    let device = device_of(c.id, c.device)
+    let gateway = range.at(1)
+    let steps: Vec<Vec<str>> = [
+        ["link", "add", device.clone(), "mtu", MTU, "type", "veth", "peer", "name", c.device.clone(), "mtu", MTU, "netns", space.clone()],
+        ["link", "set", device.clone(), "master", BRIDGE, "up"],
+        // A pod must be able to reach itself through the address of a service.
+        ["link", "set", device.clone(), "type", "bridge_slave", "hairpin", "on"],
+        ["-n", space.clone(), "addr", "add", "$address/${range.bits}", "dev", c.device.clone()],
+        ["-n", space.clone(), "link", "set", c.device.clone(), "up"],
+        ["-n", space.clone(), "route", "add", "default", "via", gateway.clone(), "dev", c.device.clone()],
+    ]
+    try {
+        for words in steps { let _ = run("ip", words)? }
+    } catch {
+        Refused { code, cause } => {
+            disconnect_pod(c.id, c.device) ?? ()
+            fail Refused { code, cause }
+        }
+    }
+    std.json.encode(Connected {
+        cniVersion: version.clone(),
+        interfaces: [PodDevice { name: device, sandbox: "" }, PodDevice { name: c.device.clone(), sandbox: c.netns.clone() }],
+        ips: [PodAddress { version: if version.starts_with("0.") { "4" } else { "" }, address: "$address/${range.bits}", gateway, interface: 1 }],
+        routes: [PodRoute { dst: "0.0.0.0/0" }],
+    })
+}
+
+/// Removes the device of a pod and then its address. The standard says that this must work when
+/// nothing is left. The address stays taken while the device is still there.
+fn disconnect_pod(id: str, ifname: str) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let device = device_of(id, ifname)
+    let removed = try run("ip", ["link", "del", device.clone()])
+    if removed.is_err() && there("/sys/class/net/$device") { fail Refused { code: "SYSTEM_FAILED", cause: "the device of the pod cannot be removed" } }
+    let lock = pods_lock()?
+    defer lock.release()
+    for (address, h) in holders()? { if h.id == id && h.ifname == ifname { remove_file("$PODS/$address")? } }
+}
+
+fn check_pod(c: Call) needs { std.sys.Fs, std.sys.Process } fails { Refused, PodFault } {
+    let space = namespace_of(c.netns)?
+    for (address, h) in holders()? {
+        if h.id != c.id || h.ifname != c.device { continue }
+        let said = run("ip", ["-n", space.clone(), "-4", "-o", "addr", "show", "dev", c.device.clone()])?
+        if !said.contains(" $address/") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod does not have its address $address" } }
+        if !run("ip", ["-n", space, "-4", "route", "show", "default"])?.contains("default via ") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod has no route out" } }
+        if !run("ip", ["-o", "link", "show", "dev", h.device.clone()])?.contains(" master $BRIDGE ") { fail Refused { code: "SYSTEM_FAILED", cause: "the pod is not connected to the bridge" } }
+        return
+    }
+    fail Refused { code: "SYSTEM_FAILED", cause: "this pod has no address from Vas" }
+}
+
+/// Removes every pod that Kubernetes does not name. One that cannot be removed does not stop the others.
+fn keep_only(valid: Vec<Attachment>) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let wrong: Option<Refused> = .None
+    for (address, h) in holders()? {
+        if valid.any({ v => v.containerID == h.id && v.ifname == h.ifname }) { continue }
+        try { if h.id == "" { remove_file("$PODS/$address")? } else { disconnect_pod(h.id, h.ifname)? } } catch { Refused { code, cause } => wrong = .Some(Refused { code, cause }) }
+    }
+    if wrong is .Some(r) { fail Refused { code: r.code.clone(), cause: r.cause.clone() } }
+}
+
+/// Frees the addresses whose device is gone. `devices` are the devices that this machine has.
+fn free_left_over(devices: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let lock = pods_lock()?
+    defer lock.release()
+    let freed: Vec<str> = []
+    for (address, h) in holders()? {
+        let age = seconds_up() - h.time
+        if devices.contains(h.device) || (age >= 0 && age < YOUNG_SECONDS) { continue }
+        remove_file("$PODS/$address")?
+        freed.push(address.clone())
+    }
+    freed
+}

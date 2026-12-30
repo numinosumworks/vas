@@ -1,0 +1,30 @@
+name: official
+
+# A filter on a pull request looks at all of its commits, so this looks at each push.
+on:
+  push:
+    paths: [tools/cluster.py, tools/lab.py, tests/official.py, .github/workflows/official.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  official:
+    name: official (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood build vas.main -o target/vas
+      - run: sudo --preserve-env=GITHUB_ACTIONS python3 tests/official.py target/vas

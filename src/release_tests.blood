@@ -1,0 +1,46 @@
+namespace vas
+
+// From Nekyia, commit 3031ece.
+
+const SEED: [u8; 32] = [7u8; 32]
+
+fn signed(text: str, seed: [u8; 32], program: str) -> Vec<u8> {
+    let line = std.enc.base64_str(std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(text)), .Standard)
+    std.bytes.of_str("${text}signature $line\n$program")
+}
+
+fn head_for(version: str, program: str) -> str { "vas release 1\nversion $version\nprocessor arm64\nsize ${program.len()}\nsha256 ${sha256_hex(program)}\n" }
+
+fn test_key() -> str { std.enc.hex_str(std.crypto.ed25519_public(SEED)) }
+
+fn why_not(file: Vec<u8>, key: str) -> str { try { let _ = read_release(file, key)?; "" } catch { Refused { cause, .. } => cause.clone() } }
+
+test "a signed release is read" {
+    let file = signed(head_for("1.2.3", "program\n\nwith lines"), SEED, "program\n\nwith lines")
+    let release = read_release(file, test_key())?
+    assert release.version == "1.2.3" && release.processor == "arm64" && release.program == std.bytes.of_str("program\n\nwith lines")
+}
+
+test "nothing that the key did not sign is a release" {
+    let good = head_for("1.2.3", "program")
+    assert why_not(signed(good, SEED, "program"), test_key()) == ""
+    // Another key, and no key.
+    assert why_not(signed(good, [8u8; 32], "program"), test_key()).contains("signature is wrong")
+    for key in ["", "00", "zz"] { assert why_not(signed(good, SEED, "program"), key).contains("no key") }
+    // Another version or processor under the same signature.
+    let text = signed(good, SEED, "program").to_str()?
+    for (old, new) in [("1.2.3", "1.2.4"), ("arm64", "x86_64"), ("size 7", "size 8"), ("release 1", "release 2"), ("signature ", "signature  "), ("signature ", "Signature ")] {
+        assert why_not(std.bytes.of_str(text.replace(old, new)), test_key()).contains("signature is wrong")
+    }
+    // Another program, one byte more or less.
+    for program in ["Program", "progra", "program ", ""] { assert why_not(signed(good, SEED, program), test_key()).contains("damaged") }
+    // Something else that the key signed.
+    assert why_not(signed("sigillum release 1\nversion 1.2.3\nprocessor arm64\nsize 7\nsha256 ${sha256_hex("program")}\n", SEED, "program"), test_key()).contains("not a release")
+    assert why_not(signed(head_for("../../etc", "program"), SEED, "program"), test_key()).contains("not a release")
+    for junk in ["", "\n", "\n\n\n\n\n\n\n", "vas release 1\n", text[0..60].clone()] { assert why_not(std.bytes.of_str(junk), test_key()) != "" }
+}
+
+test "versions are compared by number" {
+    for (a, b) in [("0.1.0", "0.1.1"), ("0.9.0", "0.10.0"), ("1.9.9", "2.0.0")] { assert is_older(a, b) && !is_older(b, a) && !is_older(a, a) }
+    for bad in ["", "1", "1.2", "1.2.3.4", "1.2.x", "01.2.3", "1.2.-3", "1.2.3 "] { assert version_parts(bad).is_none() }
+}

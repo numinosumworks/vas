@@ -1,0 +1,17 @@
+namespace vas
+
+/// Ports of common services. A closed one answers too, so any of them shows that the way works.
+fn probe_ports() -> Vec<u16> { [80, 443, 8080, 53, 22] }
+
+/// Whether anything answers at an address, from where this program runs. `explain` runs it inside a pod.
+fn probe(address: str) -> bool needs { std.sys.Net, std.tasks.Tasks } {
+    if parse_address(address).is_none() { return false }
+    std.tasks.par_map(probe_ports(), { p => answers_connection(address, p) }).contains(true)
+}
+
+/// Opens a connection from inside a pod of this machine, or from the machine itself when `space` is empty.
+fn probe_from(space: str, address: str) -> bool needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? "/usr/local/bin/vas"
+    let said = if space == "" { run(own, ["probe", address.clone()]) ?? "" } else { run("ip", ["netns", "exec", space.clone(), own, "probe", address.clone()]) ?? "" }
+    said.trim() == "yes"
+}

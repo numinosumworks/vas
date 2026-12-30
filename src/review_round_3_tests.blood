@@ -1,0 +1,235 @@
+namespace vas
+
+// The third review, of the repairs of the second one, by an agent that did not write the code. The
+// findings are in docs/plans/review-round-3.md. A test that fails is a finding there.
+
+/// Programs that are not real, with what they say for a call that contains a text. The way back is a
+/// service that runs its script to the end, and `/after` stands for what the change wrote. While
+/// `/running` is there, the script is in the middle, and its part that removes `/after` is over.
+layer BackLinux(says: Vec<(str, str)>, broken: Vec<str>): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let words: Vec<str> = [cmd.program.clone()]
+        for a in cmd.args { words.push(a.clone()) }
+        let line = std.text.join(words, " ")
+        std.sys.write_text("/calls", "${std.sys.Fs.read_text("/calls") ?? ""}$line\n")?
+        let works = !broken.any({ b => line.contains(b) })
+        let said: str = ""
+        for (part, answer) in says { if line.contains(part) { said = answer.clone() } }
+        if line.starts_with("install -d ") { std.sys.Fs.make_dir_all(words[words.len() - 1])? }
+        if line == "getent group vas" && there("/group") { said = "vas:x:990:\n" }
+        if line.starts_with("groupadd ") { std.sys.write_text("/group", "")? }
+        if line.contains("--property=ActiveState") { said = if there("/running") { "activating\n" } else { "inactive\n" } }
+        if works && line.starts_with("systemctl start vas-") && line.ends_with("-back.service") {
+            let at = "$BACKS/${line.replace("systemctl start vas-", "").replace("-back.service", "")}"
+            if there("$at.armed") {
+                if there("/running") { std.sys.Fs.remove("/running")? } else if there("/after") { std.sys.Fs.remove("/after")? }
+                std.sys.Fs.rename("$at.armed", "$at.done")?
+            }
+        }
+        std.sys.Output { status: .Code { code: if works { 0 } else { 1 } }, stdout: if works { said } else { "" }, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/tmp/vas" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn late_change(is_running: bool, works: bool) -> str needs { std.sys.Fs } {
+    provide { BackLinux([], []) } {
+        try {
+            with_way_back(WayBack { name: "test", script: "true", seconds: 900 }) { => try {
+                // The time is over while the change still runs, and afterwards the change writes something.
+                if is_running { std.sys.write_text("/running", "") ?? () } else { let _ = run("systemctl", ["start", "vas-test-back.service"])? }
+                std.sys.write_text("/after", "") ?? ()
+                if !works { fail Refused { code: "NOT_READY", cause: "it is broken" } }
+            } }?
+            "done"
+        } catch { Refused { code, .. } => code }
+    }
+}
+
+test "R3 13 what a change writes after its way back ran is undone too" {
+    for works in [true, false] {
+        provide { std.sys.MemFs() } {
+            assert late_change(false, works) == "CHANGE_TAKEN_BACK"
+            assert !there("/after") && !there("$BACKS/test.armed")
+        }
+    }
+}
+
+test "R3 13 what a change writes while its way back runs is undone too" {
+    provide { std.sys.MemFs() } {
+        assert late_change(true, false) == "CHANGE_TAKEN_BACK"
+        assert !there("/after")
+    }
+}
+
+fn service_at(name: str, address: str, more: str) -> str { "{\"metadata\":{\"name\":\"$name\",\"namespace\":\"web\",\"uid\":\"$name\",\"resourceVersion\":\"77\"},\"spec\":{\"type\":\"LoadBalancer\"$more},\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"$address\"}]}}}" }
+
+/// A machine with the control server, where Vas is on.
+fn switched_on() needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for folder in [DATA, BACKS, "/etc/systemd/system", "/etc/cni/net.d", "/usr/local/bin", "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
+    for file in [PROGRAM, UNIT, POD_FILE] { std.sys.write_text(file, "x")? }
+    write_private("$BACKS/$SWITCH.sh", "true\nmv -f $BACKS/$SWITCH.armed $BACKS/$SWITCH.done\n")?
+    write_private(ACCEPTED, std.json.encode(owner_took([])))?
+    write_private(SHARED, std.json.encode(Decision { epoch: 1, first: "192.168.77.240", last: "192.168.77.250" }))?
+}
+
+fn some_services() -> str { "{\"items\":[${service_at("a", "192.168.77.240", "")},${service_at("b", "192.168.77.11", "")},${service_at("c", "192.168.77.241", ",\"loadBalancerClass\":\"other\"")}]}" }
+
+/// The changes of services after `sudo vas off` on this machine.
+fn patches_after_off() -> Vec<str> needs { std.sys.Fs } fails { Refused, std.json.Bad } {
+    provide { BackLinux([("get services", some_services())], []), std.sys.Clock.Test } {
+        let seen = std.json.decode<ChangeAnswer>(turn_off("")?)?
+        assert !seen.changed && !calls().any({ c => c.contains("patch") })
+        assert std.json.decode<ChangeAnswer>(turn_off(seen.confirm)?)?.changed
+        calls().filter { c => c.contains(" patch ") }
+    }
+}
+
+test "R3 15 off takes only the home addresses of Vas out of the services, after the way back" {
+    provide { std.sys.MemFs() } {
+        switched_on()?
+        let patches = patches_after_off()?
+        assert patches.len() == 1 && patches[0].contains("service a --namespace=web") && patches[0].contains("--subresource=status")
+        assert place_of("systemctl start vas-switch-back.service") < place_of(" patch ")
+    }
+}
+
+test "R3 15 off does not remove an address that ServiceLB wrote in the meantime" {
+    provide { std.sys.MemFs() } {
+        switched_on()?
+        // Only the version that was read may be changed, as Vas does it when it gives an address.
+        for p in patches_after_off()? { assert p.contains("resourceVersion") && p.contains("77") }
+    }
+}
+
+test "R3 15 uninstall says which services still show an address when the cluster refuses" {
+    provide { std.sys.MemFs() } {
+        switched_on()?
+        provide { BackLinux([("get services", some_services())], [" patch "]), std.sys.Clock.Test } {
+            let seen = std.json.decode<ChangeAnswer>(uninstall_all("")?)?
+            let done = std.json.decode<ChangeAnswer>(uninstall_all(seen.confirm)?)?
+            assert done.changed && done.warnings.any({ w => w.contains("web/a") }) && !done.warnings.any({ w => w.contains("web/b") })
+            assert place_of(" patch ") < place_of("namespace/$SPACE")
+        }
+    }
+}
+
+/// An installation that fails, on a machine with or without a group `vas` of somebody else.
+fn failed_install(group_before: bool) -> str needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    for folder in ["/run/systemd/system", "/sys/module/wireguard", "/etc/systemd/system"] { std.sys.Fs.make_dir_all(folder)? }
+    if group_before { std.sys.write_text("/group", "")? }
+    provide { BackLinux([], ["systemctl restart vas"]), std.sys.Clock.Test } {
+        let cause = try {
+            let _ = install_service()?
+            "installed"
+        } catch { Refused { cause, .. } => cause }
+        assert cause.contains("Everything was removed again")
+        std.text.join(calls().filter({ c => c.starts_with("group") }), "; ")
+    }
+}
+
+test "R3 16 a group that was there before Vas stays, and the own one goes" {
+    provide { std.sys.MemFs(), std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live } { assert failed_install(true)? == "" }
+    provide { std.sys.MemFs(), std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live } { assert failed_install(false)? == "groupadd --system vas; groupdel vas" }
+}
+
+test "R3 16 the preview of uninstall names the group only when it is removed" {
+    provide { std.sys.MemFs() } {
+        switched_on()?
+        std.sys.write_text("/group", "")?
+        provide { BackLinux([], []), std.sys.Clock.Test } { assert !uninstall_all("")?.contains("the group vas") }
+    }
+}
+
+test "R3 14 the preview of on says where the account in the cluster can write" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } {
+        switched_on()?
+        for file in [ACCEPTED, POD_FILE] { std.sys.Fs.remove(file)? }
+        for folder in ["/run/systemd/system", "/sys/module/wireguard"] { std.sys.Fs.make_dir_all(folder)? }
+        let node = node_with("m1", "192.168.77.11", "[\"server\"]", true)
+        let linux: Vec<(str, str)> = [("ip -j -4 addr", "$HOME_ADDRESSES]"), ("ip -j -4 route", "$HOME_ROUTES]"), ("get nodes", "{\"items\":[$node]}")]
+        provide { BackLinux(linux, []), FakeHome("", []), std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+            let seen = std.json.decode<ChangeAnswer>(turn_on("", "")?)?
+            let lines = if seen.effects is .Some(e) { std.text.join(e.lines, "\n") } else { "" }
+            assert !seen.changed && lines.contains("addresses of services") && lines.contains("namespace $SPACE") && lines.contains("cannot read Secrets")
+            assert !calls().any { c => c.contains("kubectl apply") || c.contains("systemctl stop k3s") }
+        }
+    }
+}
+
+test "R3 6 connect refuses another authority than the one in the preview" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, FakeLinux([]) } {
+        for folder in ["/proc/self", DATA, "/run/vas"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text("/proc/self/status", "Uid:\t0\t0\t0\t0\n")?
+        write_private("/config", config_text(Access { server: "https://192.168.77.11:6443", ca: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n", token: "abc" }))?
+        let seen = std.json.decode<ChangeAnswer>(connect_command(tool_options(["--config", "/config"])?)?.1)?
+        write_private("/config", config_text(Access { server: "https://192.168.77.11:6443", ca: "-----BEGIN CERTIFICATE-----\ny\n-----END CERTIFICATE-----\n", token: "abc" }))?
+        let (code, _) = connect_command(tool_options(["--config", "/config", "--confirm", seen.confirm.clone()])?)?
+        assert code == 2 && !there(ACCESS)
+    }
+}
+
+test "R3 1 a stop stays when the owner lifted an earlier stop on a machine that did not hear it" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.tasks.PoolTasks } { provide { FakeLinux([]), FakeHome("", []), FixedCluster(), NoLog() } {
+        small_cluster()?
+        // While m1 was cut off, m2 had a stop of its own, and the owner lifted that one.
+        let of_m2 = merged(merged(read_shared(), Decision { stop: 1, paused: true }), Decision { stop: 2 })
+        assert ask(agent(), "pause", "", "").contains("\"changed\":true")
+        assert save_decision(of_m2)?.paused
+    } }
+}
+
+test "R3 1 a range, a limit and a resume keep what the others decided" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all(DATA)?
+        decide("192.168.77.240", "192.168.77.250", 3)?
+        set_pause(true)?
+        decide("192.168.77.245", "192.168.77.250", 3)?
+        let stopped = read_shared()
+        assert stopped.paused && stopped.first == "192.168.77.245" && stopped.limit == 3
+        set_pause(false)?
+        let after = read_shared()
+        assert !after.paused && after.first == "192.168.77.245" && after.limit == 3 && after.epoch == stopped.epoch
+        // The stop that another machine still sends does not come back.
+        assert !save_decision(stopped)?.paused
+    }
+}
+
+test "R3 2 a change that cut this machine off is still not tried again by itself" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        provide { FakeLinux([]), FakeHome("nft -f", ["m2"]), FixedCluster() } { assert one_round().faults.any { f => f.code == "CHANGE_TAKEN_BACK" } }
+        std.sys.Clock.sleep(std.time.millis(60_000))
+        std.sys.write_text("/calls", "")?
+        provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+            assert one_round().faults.any { f => f.code == "CHANGE_TAKEN_BACK" }
+            assert !there(WANTED) && !calls().any({ c => c.starts_with("nft -f") })
+        }
+    }
+}
+
+test "R3 5 a stop keeps the machines that were in the tunnel before" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        let _ = one_round()
+        assert (saved_wanted() ?? Wanted { range: "", cluster: "" }).others.len() == 1
+        write_private(SHARED, std.json.encode(Decision { stop: 1, paused: true }))?
+        let during = one_round()
+        assert (saved_wanted() ?? Wanted { range: "", cluster: "" }).others.len() == 1 && !during.faults.any({ f => f.code == "CHANGES_PAUSED" })
+    } }
+}
+
+test "R3 routes the own route is made again only when it is missing, and doctor names it" {
+    let p = all_there()?
+    assert route_commands(p, two_others()).is_empty()
+    // A bridge without pods has no carrier, and Linux still has the route.
+    let idle = seen(OWN_LINKS, OWN_ADDRESSES, OWN_ROUTES.replace("\"prefsrc\":\"10.42.0.1\",\"flags\":[]", "\"prefsrc\":\"10.42.0.1\",\"flags\":[\"linkdown\"]"), "", "")?
+    assert route_commands(idle, two_others()).is_empty()
+    // Without the bridge there is nothing that a route could use.
+    p.links = p.links.filter { l => l.ifname != BRIDGE }
+    p.routes = p.routes.filter { r => r.dev != BRIDGE }
+    assert !lines_of(route_commands(p, two_others())).any({ l => l.contains("dev vas0") })
+}

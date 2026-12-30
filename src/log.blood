@@ -1,0 +1,140 @@
+namespace vas
+
+// From Nekyia, src/log.blood and src/changes.blood, commit 3031ece.
+
+/// Where events and changes are written, one JSON object per line.
+pub shareable service Log {
+    fn line(text: str);
+    /// Saves a line in the log of changes, also after power loss. False means that it is not saved.
+    fn change(text: str) -> bool;
+}
+
+fn free_turn(move turn: Shared<Mutex<u64>>) { Shared.release_mutex<u64>(move turn) }
+
+/// Something that happened. `code` and `cause` are empty when nothing is wrong.
+@derive(std.Json)
+struct LogEvent { time: str = "", event: str, about: str, code: str = "", cause: str = "" }
+
+/// Logs an event with the current time. Text from outside is escaped, so it is always one line.
+fn log_event(move e: LogEvent) needs { Log, std.sys.Clock } {
+    e.time = std.time.format_rfc3339(std.sys.Clock.wall())
+    Log.line(std.json.encode(e))
+}
+
+/// A change that somebody asked for. It is logged before it happens, without a result, and again
+/// afterwards with one.
+@derive(std.Json)
+struct Logged {
+    time: str = "",
+    user: str,
+    action: str,
+    target: str,
+    /// What the preview showed.
+    @std.Json(omit_empty)
+    lines: Vec<str> = [],
+    /// The value that the owner or the agent confirmed.
+    @std.Json(omit_empty)
+    confirm: str = "",
+    @std.Json(omit_empty)
+    result: str = "",
+}
+
+/// Logs a change with the current time. False means that it is not saved.
+fn log_change(move c: Logged) -> bool needs { Log, std.sys.Clock } {
+    c.time = std.time.format_rfc3339(std.sys.Clock.wall())
+    Log.change(std.json.encode(c))
+}
+
+/// The newer of the two files is moved to the place of the older one at this size.
+const MAX_EVENTS: u64 = 5_000_000
+
+/// Writes events to standard error and `<root>/events.log`, and changes to `<root>/changes.log`.
+pub layer Log.Files(root: str): Log needs { std.sys.Stdio, std.sys.Fs } {
+    // Two tasks can write at the same time.
+    let state: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    defer free_turn(move state)
+
+    fn line(text: str) {
+        std.sys.Stdio.eprintln(text)
+        Shared.with_mutex<u64, ()>(state) { mut _s => add_event(root, text) ?? () }
+    }
+
+    fn change(text: str) -> bool {
+        std.sys.Stdio.eprintln(text)
+        Shared.with_mutex<u64, bool>(state) { mut _s => (try add_line(root, "changes.log", text, .Flushed)).is_ok() }
+    }
+}
+
+/// Adds an event. The two files together never have more than twice `MAX_EVENTS`.
+fn add_event(root: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/events.log"
+    let size = try { std.sys.Fs.stat(path)?.len } catch {
+        std.sys.IoError { kind: .NotFound, .. } => 0,
+        _ => ?,
+    }
+    if size > 0 && size + text.len() + 2 > MAX_EVENTS { std.sys.Fs.rename(path, "$path.1")? }
+    add_line(root, "events.log", text, .Fast)?
+}
+
+/// Whether a line must survive power loss.
+@derive(std.Eq, Copy)
+enum Saving { Fast, Flushed }
+
+/// Adds a line at the end of a file. A line that was cut off by a crash stays apart from it, and one
+/// that cannot be written whole is taken back.
+fn add_line(root: str, file: str, text: str, how: Saving) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$root/$file", .ReadWriteCreate)?
+    defer std.sys.Fs.close(move fd)?
+    let size = std.sys.Fs.size(fd)?
+    let last = std.bytes.Bytes.new()
+    if size > 0 { let _ = std.sys.Fs.read_at(fd, size - 1, 1, mut last)? }
+    let line = std.bytes.of_str(if size > 0 && last.view_of()[0] != '\n' { "\n$text\n" } else { "$text\n" })
+    try {
+        let at: u64 = 0
+        while at < line.len() { at += std.sys.Fs.write_at(fd, size + at, line[at..line.len()])? }
+        if how == .Flushed {
+            std.sys.Fs.sync(fd, .Stable)?
+            if size == 0 { flush_folder(root)? }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.truncate(fd, size) ?? ()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+}
+
+/// Passes each line of a file to `body`. A file that does not exist has none.
+fn each_line(path: str, body: |str| -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => ?,
+    }
+    defer std.sys.Fs.close(move fd)?
+    let rest = std.bytes.Bytes.new()
+    loop {
+        let from = rest.len()
+        let got = std.sys.Fs.read_some(fd, mut rest)?
+        let start: u64 = 0
+        let end = std.bytes.find_byte(rest.view_of(), from, rest.len(), '\n')
+        while end < rest.len() {
+            body(std.text.from_utf8_lossy(rest.view_of()[start..end]))
+            start = end + 1
+            end = std.bytes.find_byte(rest.view_of(), start, rest.len(), '\n')
+        }
+        if got == 0 { return }
+        let next = std.bytes.Bytes.new()
+        next.push_bytes(rest.view_of()[start..rest.len()])
+        rest = next
+    }
+}
+
+/// Makes the names in the folder `path` survive power loss.
+fn flush_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// A time from the log, or 0 when it cannot be read.
+fn when(time: str) -> i64 { (std.time.parse_rfc3339(time) ?? std.time.Timestamp { ns: 0 }).ns }

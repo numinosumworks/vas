@@ -1,0 +1,144 @@
+namespace vas
+
+/// What the cluster answered to one request.
+struct Reply { status: u16, body: str }
+
+/// Asks the control server of the cluster.
+service Cluster {
+    fn ask(method: str, path: str, body: str) -> Reply fails { Refused }
+}
+
+const SPACE: str = "vas-system"
+const MOST_ANSWER: u64 = 16_777_216
+
+/// Trusts only the authority of one cluster.
+/// From Nekyia, src/follow.blood, commit 3031ece.
+priv layer ClusterRoots(ca: str): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(ca)
+        .Pem { bytes }
+    }
+}
+
+/// Every write carries the name of Vas, so that the cluster knows which fields are its own.
+fn path_of(method: str, path: str) -> str { if method == "GET" { path.clone() } else { "$path?fieldManager=vas" } }
+
+layer ClusterHttp(access: Access): Cluster needs { http.Client } {
+    fn ask(method: str, path: str, body: str) -> Reply fails { Refused } {
+        try {
+            let url = "${access.server}${path_of(method, path)}"
+            let request = match method {
+                "GET" => http.ClientRequest.get(url),
+                "POST" => http.ClientRequest.post(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(body)),
+                "PATCH" => http.ClientRequest.patch(url).with_header("Content-Type", "application/merge-patch+json")?.with_bytes_body(std.bytes.of_str(body)),
+                _ => http.ClientRequest.put(url).with_header("Content-Type", "application/json")?.with_bytes_body(std.bytes.of_str(body)),
+            }
+            let sent = request.with_bearer(access.token)?.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 4000, total_ms: 5000, idle_ms: 4000 }).with_max_response_bytes(MOST_ANSWER)
+            let answer = http.Client.execute(sent)?
+            Reply { status: answer.status, body: std.text.from_utf8_slice(answer.bytes())? }
+        } catch {
+            http.ClientError.Request { kind, .. } => fail unreachable(match kind {
+                .Tls { .. } => "the control server has another certificate than the owner gave",
+                _ => "nothing answers at ${access.server}",
+            }),
+            _ => fail unreachable("the control server gave an answer that cannot be read"),
+        }
+    }
+}
+
+fn unreachable(cause: str) -> Refused { Refused { code: "CLUSTER_UNREACHABLE", cause: cause.clone() } }
+
+/// Reads what is at `path`, or `.None` when there is nothing.
+fn read_object(path: str) -> Option<str> needs { Cluster } fails { Refused } {
+    let r = Cluster.ask("GET", path, "")?
+    if r.status == 404 { return .None }
+    if r.status != 200 { fail refused_by_cluster(r.status) }
+    .Some(r.body)
+}
+
+fn refused_by_cluster(status: u16) -> Refused {
+    if status == 401 || status == 403 { return unreachable("the cluster refuses the account of Vas, with status $status") }
+    unreachable("the cluster answers with status $status")
+}
+
+/// Writes an object. Returns whether it worked: `false` means that somebody else was faster.
+fn write_object(method: str, path: str, body: str) -> bool needs { Cluster } fails { Refused } {
+    let status = Cluster.ask(method, path, body)?.status
+    if status == 409 { return false }
+    if status != 200 && status != 201 { fail refused_by_cluster(status) }
+    true
+}
+
+@derive(std.Json)
+struct WriteMeta {
+    name: str,
+    @std.Json(rename: "namespace")
+    space: str = "",
+    /// Changes with every write, so that two machines cannot overwrite each other.
+    @std.Json(omit_empty)
+    resourceVersion: str = "",
+    annotations: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json)
+struct LeaseSpec {
+    @std.Json(omit_empty)
+    holderIdentity: str = "",
+    leaseDurationSeconds: u64 = 15,
+    @std.Json(omit_empty)
+    renewTime: str = "",
+}
+
+@derive(std.Json)
+struct LeaseList { items: Vec<Lease> }
+
+@derive(std.Json)
+struct Lease { apiVersion: str = "coordination.k8s.io/v1", kind: str = "Lease", metadata: WriteMeta, spec: LeaseSpec = LeaseSpec {} }
+
+/// When this machine first saw a version of a lease, by its own clock. The clocks of two machines can
+/// differ, so the time that is written in the lease is never used.
+@derive(std.Json)
+struct Seen { version: str, since: u64 }
+
+const LEASES: str = "/apis/coordination.k8s.io/v1/namespaces/vas-system/leases"
+
+/// The machine that the owner or an agent wants as the next holder.
+const NEXT: str = "numinosumworks.github.io/next"
+
+fn lease_text(name: str, version: str, holder: str, seconds: u64) -> str needs { std.sys.Clock } { lease_with(name, version, holder, seconds, "") }
+
+fn lease_with(name: str, version: str, holder: str, seconds: u64, next: str) -> str needs { std.sys.Clock } {
+    let annotations: Map<str, str> = Map.new()
+    if next != "" { annotations.insert(NEXT.clone(), next.clone()) }
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 }).replace("Z", ".000000Z")
+    std.json.encode(Lease { metadata: WriteMeta { name: name.clone(), space: SPACE, resourceVersion: version.clone(), annotations }, spec: LeaseSpec { holderIdentity: holder.clone(), leaseDurationSeconds: seconds, renewTime: now } })
+}
+
+/// Takes or renews a lease for `me`. Returns whether this machine holds it now. `memory` is a folder
+/// that is empty after a restart of the machine, because its clock starts again then.
+fn take_lease(memory: str, name: str, me: str, seconds: u64) -> bool needs { Cluster, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let .Some(text) = read_object("$LEASES/$name")? else { return write_object("POST", LEASES, lease_text(name, "", me, seconds))? }
+    let lease = std.json.decode<Lease>(text) catch { std.json.Bad { .. } => fail unreachable("the lease $name cannot be read") }
+    let version = lease.metadata.resourceVersion.clone()
+    let holder = lease.spec.holderIdentity.clone()
+    if holder != "" && holder != me {
+        let file = "$memory/lease-$name"
+        let now = std.sys.Clock.now()
+        let seen = std.json.decode<Seen>(std.sys.Fs.read_text(file) ?? "") ?? Seen { version: "", since: 0 }
+        if seen.version != version {
+            std.sys.write_text(file, std.json.encode(Seen { version, since: now })) catch { std.sys.IoError { .. } => fail Refused { code: "SYSTEM_FAILED", cause: "$file cannot be written" } }
+            return false
+        }
+        if now < seen.since + std.num.max(seconds, lease.spec.leaseDurationSeconds) * 1_000_000_000 { return false }
+    }
+    write_object("PUT", "$LEASES/$name", lease_text(name, version, me, seconds))?
+}
+
+/// Gives a lease back, when `me` holds it.
+fn give_lease(name: str, me: str) needs { Cluster, std.sys.Clock } fails { Refused } {
+    let .Some(text) = read_object("$LEASES/$name")? else { return }
+    let lease = std.json.decode<Lease>(text) catch { std.json.Bad { .. } => return }
+    if lease.spec.holderIdentity != me { return }
+    let _ = write_object("PUT", "$LEASES/$name", lease_text(name, lease.metadata.resourceVersion, "", lease.spec.leaseDurationSeconds))?
+}

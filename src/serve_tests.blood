@@ -1,0 +1,62 @@
+namespace vas
+
+/// Everything the cluster says stays the same until a test changes it. Writes are kept in /asked.
+layer FixedCluster(): Cluster needs { std.sys.Fs } {
+    fn ask(method: str, path: str, body: str) -> Reply fails { Refused } {
+        std.sys.write_text("/asked", "${std.sys.Fs.read_text("/asked") ?? ""}$method $path $body\n") ?? ()
+        if there("/down") { fail unreachable("down") }
+        if method != "GET" { return Reply { status: 201, body: "" } }
+        let file = if path == NODES { "/nodes" } else if path == KEYS { "/keys" } else { return Reply { status: 404, body: "" } }
+        Reply { status: 200, body: std.sys.Fs.read_text(file) ?? "" }
+    }
+}
+
+fn asked() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/asked") ?? "" }
+
+fn prepare(accepted: Accepted) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for folder in ["/etc/systemd/system", BACK, "/run/vas/pods"] { std.sys.Fs.make_dir_all(folder)? }
+    std.sys.write_text("/nodes", list_of(three()))?
+    std.sys.write_text("/keys", list_of([key_of("m2", SHARED_2)]))?
+    write_private(ACCEPTED, std.json.encode(accepted))?
+}
+
+test "a round without a connection to the cluster keeps the saved network" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        std.sys.write_text("/down", "")?
+        let s = one_round()
+        assert s.faults.any { f => f.code == "CLUSTER_UNREACHABLE" }
+        assert !there(WANTED)
+    } }
+}
+
+test "a round without the decisions of the owner does nothing" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux([]), FakeHome("", []), FixedCluster() } {
+        let s = one_round()
+        assert s.faults.len() == 1 && s.faults[0].code == "NOT_READY" && asked() == "" && calls().is_empty()
+    } }
+}
+
+test "a new network waits for the lease, and is saved only after it worked" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } { provide { FakeLinux(["nft -f /var/lib/vas/table"]), FakeHome("", []), FixedCluster() } {
+        prepare(owner_took([("m2", SHARED_2)]))?
+        let s = one_round()
+        assert asked().contains("POST $LEASES")
+        assert !there(WANTED) && !s.faults.is_empty()
+    } }
+}
+
+test "the owner accepts only the key that waits" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        prepare(owner_took([]))?
+        write_private(STATE, std.json.encode(State { faults: [Fault { code: "MACHINE_NOT_ACCEPTED", machine: "m2", cause: "", key: SHARED_2 }] }))?
+        assert waiting_key("m2")? == SHARED_2
+        let other = try {
+            accept_waiting("m2", SHARED_3)?
+            ""
+        } catch { Refused { code, .. } => code }
+        assert other == "BAD_INPUT" && read_accepted()?.machines.is_empty()
+        accept_waiting("m2", SHARED_2)?
+        assert read_accepted()?.machines == [Machine { name: "m2", key: SHARED_2 }]
+    }
+}
