@@ -5,6 +5,8 @@
 
 `network` measures speed, delay and memory between pods of two machines. Flannel with WireGuard is measured
 before and after on the same machines, because machines of GitHub are not equally fast.
+WireGuard works for each partner on one processor, which it chooses by a number. So every network that
+encrypts is measured with all four combinations, and the result compares the means.
 `home` measures how long a home address is gone when the machine that holds it loses power.
 Every candidate has the settings that it comes with, except what the lab needs and encryption.
 It runs only on a machine of GitHub, see .github/workflows/benchmark.yml.
@@ -20,7 +22,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "tools"))
 from cluster import Watch, given, opens, set_range, start, web  # noqa: E402
 from lab import Failed, fetch, main, say, until  # noqa: E402
-from speed import inside, measure  # noqa: E402
+from speed import inside, measure, other_processors  # noqa: E402
 
 PROGRAM, KIND, NAME = sys.argv[1:]
 CALICO = ("https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml", "3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495")
@@ -104,13 +106,15 @@ def everything(lab, name, is_encrypted):
         until("WireGuard has a partner", lambda: all(m.run("wg show all peers").strip() for m in lab.machines), 120, 2)
         time.sleep(10)
     before = encrypted(lab.machines[0])
-    speed = measure(lab, name)
+    speeds = [measure(lab, name)]
+    if is_encrypted:
+        speeds += other_processors(lab, name, lab.machines[0].run("wg show interfaces").strip())
     through = (encrypted(lab.machines[0]) - before) / 1_000_000
     if is_encrypted != (through > 100):
         raise Failed(f"{name}: {through:.0f} MB went through WireGuard")
     wait = delay(lab)
     say(f"{name}: {wait:.3f} ms there and back, {through:.0f} MB went through WireGuard")
-    return speed, wait
+    return speeds, wait
 
 
 def empty(lab):
@@ -139,13 +143,14 @@ def network(lab):
         ready(lab)
     else:
         {"calico": calico, "cilium": cilium}[NAME](lab)
-    speed, wait = everything(lab, NAME, NAME != "flannel-vxlan")
+    speeds, wait = everything(lab, NAME, NAME != "flannel-vxlan")
     used = {m.name: memory(m) for m in lab.machines}
     say(f"memory in MB: {({n: {k: round(v, 1) for k, v in u.items()} for n, u in used.items()})}")
     empty(lab)
     second = reference()
-    usual, usual_wait = (statistics.mean(x) for x in zip(first, second))
-    return {"mbit": round(speed), "of_flannel_wireguard": round(speed / usual, 2), "flannel_wireguard_mbit": [round(first[0]), round(second[0])],
+    usual, usual_wait = statistics.mean(first[0] + second[0]), statistics.mean([first[1], second[1]])
+    return {"mbit": [round(x) for x in speeds], "of_flannel_wireguard": round(statistics.mean(speeds) / usual, 2),
+            "flannel_wireguard_mbit": [[round(x) for x in found[0]] for found in (first, second)],
             "delay_ms": wait, "flannel_wireguard_delay_ms": round(usual_wait, 3), "memory_mb": {n: round(sum(u.values()), 1) for n, u in used.items()}}
 
 
@@ -203,6 +208,9 @@ def home(lab):
         victim = next(m for m in lab.machines if m.name == name)
         if victim is server:
             raise Failed("the machine with the control server holds the address")
+        # An image that was unpacked a moment ago is not on the disk yet, and its programs would be empty after the cut.
+        for m in lab.machines:
+            m.run("sync", timeout=300)
         begin = time.time()
         victim.kill()
         until(f"{n}: another machine answers", lambda: watch.holder(ADDRESS, begin)[0] not in ("", name), 300, 0.2)

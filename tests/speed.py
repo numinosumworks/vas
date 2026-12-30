@@ -43,13 +43,15 @@ def measure(lab, name):
 
 
 def other_processors(lab, name, device):
-    """Only shown, and not part of the result. WireGuard works for each peer on one processor, by a
+    """Only shown here, and not part of the result. WireGuard works for each peer on one processor, by a
     number that counts up when a peer is made. This makes the peers again, for each combination."""
+    found = []
     for machines in (lab.machines, lab.machines[:1], lab.machines):
         for m in machines:
             m.run(f"umask 077; wg showconf {device} > /run/speed.conf; for p in $(wg show {device} peers); do wg set {device} peer $p remove; done; wg addconf {device} /run/speed.conf; rm /run/speed.conf")
         time.sleep(3)
-        measure(lab, f"{name}, peers made again on {len(machines)} machines")
+        found.append(measure(lab, f"{name}, peers made again on {len(machines)} machines"))
+    return found
 
 
 def clean(lab):
