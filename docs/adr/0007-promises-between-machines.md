@@ -1,6 +1,6 @@
 # 0007. Promises between machines when the control server is gone
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context
