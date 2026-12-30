@@ -114,6 +114,8 @@ def test(lab):
     lab.each(lambda m: m.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends docker.io iptables && systemctl enable --now docker", timeout=600))
     # Debian changes its packages by itself once a day, at a time by chance. Not between the two pictures.
     lab.each(lambda m: m.run("systemctl disable --now apt-daily.timer apt-daily-upgrade.timer; systemctl stop apt-daily.service apt-daily-upgrade.service", check=False, timeout=300))
+    # The service of this timer runs at each full hour until it worked once, and then switches its own timer off.
+    lab.each(lambda m: m.run("systemctl disable --now apt-listchanges.timer; systemctl stop apt-listchanges.service", check=False, timeout=300))
     for m in lab.machines:
         m.write("/etc/owner.nft", "table inet owner { chain in { type filter hook input priority 5; policy accept; tcp dport 9999 drop; }; }\n")
         m.write("/etc/systemd/system/owner-rules.service", "[Unit]\nAfter=docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=nft -f /etc/owner.nft\nExecStart=iptables -A INPUT -p tcp --dport 9998 -m comment --comment owner -j DROP\n[Install]\nWantedBy=multi-user.target\n")
